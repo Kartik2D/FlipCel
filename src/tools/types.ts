@@ -53,12 +53,14 @@ export type SettingDef =
 export type SettingsSchema = Record<string, SettingDef>;
 
 export type InferSettings<T extends SettingsSchema> = {
-  [K in keyof T]: T[K] extends {
-    type: "toggle" | "select";
-    options: readonly (infer O)[];
-  }
-    ? O
-    : T[K]["default"];
+  [K in keyof T]: T[K] extends { type: "checkbox" }
+    ? boolean
+    : T[K] extends {
+        type: "toggle" | "select";
+        options: readonly (infer O)[];
+      }
+      ? O
+      : T[K]["default"];
 };
 
 /** Context passed to tool behavior hooks. */

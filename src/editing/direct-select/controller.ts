@@ -378,9 +378,9 @@ export class DirectSelectController {
         } else if (add) {
           this.picked.delete(k);
           this.publish();
-          this.drawUI();
-          return;
-        }
+      this.drawUI();
+      return;
+    }
         this.layerId = this.renderer.getActiveLayerId();
         this.beginDrag(vp, world);
         const starts = [...this.picked.values()];
@@ -390,13 +390,13 @@ export class DirectSelectController {
           offset: { x: 0, y: 0 },
         };
         this.publish();
-        this.drawUI();
-        return;
-      }
+      this.drawUI();
+      return;
+    }
 
       const e = art.nearestEdge(world, EDGE_HIT_PX / this.camera.zoom);
       if (e && this.shown.has(key(e.a)) && this.shown.has(key(e.b))) {
-        const now = performance.now();
+      const now = performance.now();
         const last = this.lastEdgeClick;
         const isDouble =
           !!last &&
@@ -414,10 +414,10 @@ export class DirectSelectController {
         this.edgeDrag = { edge: e, ctrl: e.ctrl, handle: false };
         this.beginDrag(vp, world);
         this.publish();
-        this.drawUI();
-        return;
+          this.drawUI();
+          return;
+        }
       }
-    }
 
     // Empty space or an unrevealed shape: marquee (a tap resolves in handleEnd).
     this.marquee.start(vp);
@@ -432,7 +432,7 @@ export class DirectSelectController {
         },
       );
     }
-    this.drawUI();
+      this.drawUI();
   }
 
   /** Edges whose control handles are visible (curved, touching a picked vertex). */
@@ -555,8 +555,8 @@ export class DirectSelectController {
     if (snapped.dx !== drag.offset.x || snapped.dy !== drag.offset.y) {
       drag.offset = { x: snapped.dx, y: snapped.dy };
       this.noteEdit();
-      this.drawUI();
-    }
+    this.drawUI();
+  }
   }
 
   /** Commit the in-flight drag to the kernel (once, on release). */
@@ -570,11 +570,24 @@ export class DirectSelectController {
     if (!drag || (drag.offset.x === 0 && drag.offset.y === 0)) return false;
     const moves = drag.starts.map((p) => ({ from: p, to: { x: p.x + drag.offset.x, y: p.y + drag.offset.y } }));
     if (!art.moveVertices(moves)) return false;
-    for (const m of moves) {
-      if (this.shown.delete(key(m.from))) this.shown.add(key(m.to));
+    // The kernel rounds onto the twip grid and may split edges, so the
+    // requested position is not the vertex that landed. Reshow the faces
+    // from the vertices that actually exist or the outline keeps a hole.
+    const previous = new Set(this.shown);
+    this.picked = rekeyPicks(art, moves.map((m) => m.to));
+    const landed = [...this.picked.values()];
+    for (const m of moves) this.shown.delete(key(m.from));
+    const live = new Set(art.vertices().map(key));
+    for (const k of [...this.shown]) if (!live.has(k)) this.shown.delete(k);
+    const regions = this.regionsTouching(
+      art,
+      (pts) => pts.some((p) => previous.has(key(p)) || landed.some((v) => same(v, p))),
+    );
+    if (regions.length > 0) this.showRegions(regions, true);
+    else {
+      for (const k of this.picked.keys()) this.shown.add(k);
+      this.shownVersion++;
     }
-    this.shownVersion++;
-    this.picked = new Map(moves.map((m) => [key(m.to), m.to]));
     return true;
   }
 
@@ -641,7 +654,7 @@ export class DirectSelectController {
       this.vertexDrag = null;
       this.resetGesture();
     this.drawUI();
-    }
+  }
   }
 
   handleCancel(): void {
@@ -709,7 +722,7 @@ export class DirectSelectController {
     const { changed, picks } = smoothChains(art, this.picked, amount);
     this.picked = rekeyPicks(art, picks);
     if (changed) this.commitEdit();
-    this.drawUI();
+          this.drawUI();
   }
 
   private commitEdit(): void {
@@ -774,7 +787,7 @@ export class DirectSelectController {
     const ctx = this.chromeCtx;
 
     if (this.marquee.isTracking()) {
-      const start = this.marquee.getStartPoint();
+    const start = this.marquee.getStartPoint();
       const cur = this.marquee.getCurrentPoint();
       if (start && cur) {
         if (this.selectionShape === "lasso") this.chromeLayer.drawLassoPreview(this.marquee.getLassoPoints());

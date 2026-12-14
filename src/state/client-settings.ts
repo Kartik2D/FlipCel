@@ -231,7 +231,6 @@ function applyClientSettings(raw: unknown): void {
       brush: { ...current.brush, scaleWithStage: true },
       lasso: { ...current.lasso, scaleWithStage: true },
       shape: { ...current.shape, scaleWithStage: true },
-      "create-points": { ...current["create-points"], scaleWithStage: true },
     });
   }
   if (isToolId(s.tool)) toolStore.set(s.tool);

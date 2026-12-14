@@ -102,6 +102,8 @@ export interface Layer {
   /** When true, art is visible but not selectable/drawable. */
   locked: boolean;
   kind?: LayerKind;
+  /** Number of enabled shader FX on this layer (mirrors LayerTrack.fx). */
+  fxCount?: number;
 }
 
 /** Vector layers accept drawing / select. Image and audio do not. */
@@ -201,3 +203,6 @@ export interface EditContextState {
 }
 
 export const editContextStore = new Store<EditContextState>({ path: [], inPlace: false });
+
+/** Bumped whenever any layer FX or document custom shader changes (incl. undo/redo/load). */
+export const fxRevisionStore = new Store<number>(0);

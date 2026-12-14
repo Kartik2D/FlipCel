@@ -33,10 +33,25 @@ import {
   type Layer,
   type LayerState,
 } from "../state/index";
-import { symbolLibraryStore, editContextStore } from "../state/document-ui";
+import { symbolLibraryStore, editContextStore, fxRevisionStore } from "../state/document-ui";
 import { normalizeDocumentHex } from "./colors";
 import type { StageRenderer } from "../render/stage-renderer";
 import { scheduler } from "../render/frame-scheduler";
+import {
+  cloneCustomShaders,
+  cloneFxEntry,
+  cloneFxList,
+  cloneParamValue,
+  enabledFxCount,
+  generateFxId,
+  generateShaderId,
+  normalizeCustomShaders,
+  normalizeFxList,
+  type CustomShaderDef,
+  type LayerFxEntry,
+  type LayerFxParamValue,
+} from "../render/fx/types";
+import { CUSTOM_SHADER_TEMPLATE, getBuiltinShader } from "../render/fx/builtins";
 import {
   contentCache,
   contentFills,
@@ -100,6 +115,8 @@ export interface LayerTrack {
   kind?: TrackKind;
   /** Present on audio tracks. */
   audio?: AudioClip;
+  /** Ordered per-layer shader FX stack (bottom-to-top pass order). */
+  fx?: LayerFxEntry[];
   /** Sorted by frameIndex ascending. May be empty (every frame empty). */
   keyframes: Keyframe[];
 }
@@ -252,6 +269,8 @@ export interface SerializedDocument {
   assets?: Record<string, AssetMeta>;
   /** Symbol id → nested timeline (v3). Content ids point into `content`. */
   symbols?: Record<string, SymbolDefinition>;
+  /** Custom user-authored GLSL fragment shaders referenced by `LayerTrack.fx`. */
+  shaders?: Record<string, CustomShaderDef>;
 }
 
 /** One timeline's mutable state (the scene or a symbol). */
@@ -279,6 +298,7 @@ export interface DocumentState {
   /** The scene timeline. */
   root: TimelineSnapshot;
   symbols: Record<string, SymbolDefinition>;
+  shaders: Record<string, CustomShaderDef>;
   /** Edit-symbol stack (outermost first). Empty = editing the scene. */
   context: EditContextRef[];
   /** Playhead of the timeline being edited (root or innermost symbol). */
@@ -290,10 +310,14 @@ export type { EditContextState, SymbolLibraryEntry } from "../state/document-ui"
 export { editContextStore, symbolLibraryStore } from "../state/document-ui";
 
 export function cloneTracks(tracks: LayerTrack[]): LayerTrack[] {
-  return tracks.map((t) => ({
-    ...t,
-    keyframes: t.keyframes.map((k) => ({ ...k })),
-  }));
+  return tracks.map((t) => {
+    const fx = cloneFxList(t.fx);
+    return {
+      ...t,
+      ...(fx ? { fx } : { fx: undefined }),
+      keyframes: t.keyframes.map((k) => ({ ...k })),
+    };
+  });
 }
 
 export function cloneTags(tags: FrameTag[]): FrameTag[] {
@@ -355,6 +379,8 @@ export class DocumentManager {
   /** Symbol library. The symbol being edited is synced via `flushActiveTimeline`. */
   private symbols = new Map<string, SymbolDefinition>();
   private symbolIdCounter = 1;
+  /** Document-level custom GLSL shaders referenced by LayerTrack.fx. */
+  private shaders = new Map<string, CustomShaderDef>();
   /**
    * Edit-symbol stack. `saved` is the timeline that was live before entering
    * `ref.symbolId` (stack[0].saved is the scene).
@@ -381,6 +407,7 @@ export class DocumentManager {
   constructor(renderer: StageRenderer) {
     this.renderer = renderer;
     this.renderer.setSymbolResolver(this.symbolResolver);
+    this.renderer.setShaderResolver((shaderId) => this.resolveShaderCode(shaderId));
     this.renderer.setPalette(this.palette);
     // Ghosts follow layer selection / visibility / lock; those can change
     // without a document publish(), so refresh here too.
@@ -2255,6 +2282,7 @@ export class DocumentManager {
       return true;
     }
 
+    this.renderer.setTimelineTime(this.currentFrame, this.frameRate);
     this.publish();
     return false;
   }
@@ -2421,6 +2449,7 @@ export class DocumentManager {
     const emfSet = new Set(layerIds);
 
     const solo = layerStore.get().soloLayerId;
+    this.renderer.setTimelineTime(this.currentFrame, this.frameRate);
     this.renderer.restoreLayersSnapshot(
       this.tracks.map((track) => {
         const effective = isLayerEffectivelyVisible(
@@ -2435,6 +2464,7 @@ export class DocumentManager {
             id: track.id,
             name: track.name,
             visible: effective,
+            fx: track.fx,
             json: changed ? this.content.get(contentId) ?? "" : undefined,
           };
         }
@@ -2443,6 +2473,7 @@ export class DocumentManager {
           id: track.id,
           name: track.name,
           visible: effective,
+          fx: track.fx,
           json: "",
         };
       }),
@@ -2619,6 +2650,7 @@ export class DocumentManager {
     // Symbol instances resolve their frame from how far the playhead is into
     // the covering keyframe. Must be set before any (re)import below.
     this.renderer.setLayerElapsed(this.layerElapsedMap());
+    this.renderer.setTimelineTime(this.currentFrame, this.frameRate);
     const changedIds = new Set<string>();
 
     // EMF overlay is keyed by the selected range, not the playhead. Moving the
@@ -2637,6 +2669,7 @@ export class DocumentManager {
         },
         solo,
       ),
+      fx: track.fx,
       json,
     });
 
@@ -2734,6 +2767,7 @@ export class DocumentManager {
         currentFrame: root.currentFrame,
       },
       symbols: cloneSymbols(this.symbols),
+      shaders: cloneCustomShaders(this.shaders),
       context: this.contextStack.map((e) => ({ ...e.ref })),
       activeFrame: this.currentFrame,
       frameRate: this.frameRate,
@@ -2755,6 +2789,9 @@ export class DocumentManager {
     this.symbols = new Map(
       Object.values(cloneSymbols(state.symbols ?? {})).map((s) => [s.id, s]),
     );
+    this.shaders = new Map(
+      Object.entries(cloneCustomShaders(state.shaders ?? {})),
+    );
     this.contextStack = [];
     this.loadTimeline(state.root);
 
@@ -2775,6 +2812,7 @@ export class DocumentManager {
     this.reloadCurrentFrame();
     this.syncContextBackdrop();
     this.onContextChanged?.();
+    this.bumpFxRevision();
     this.publish();
   }
 
@@ -2815,6 +2853,7 @@ export class DocumentManager {
         visible: t.visible,
         locked: t.locked,
         kind: layerKindFromTrack(t.kind),
+        fxCount: enabledFxCount(t.fx),
       })),
     ];
 
@@ -2867,6 +2906,7 @@ export class DocumentManager {
       if (meta) assets[id] = { ...meta };
     }
     const symbols = cloneSymbols(this.symbols);
+    const shaders = cloneCustomShaders(this.shaders);
     return {
       version: 4,
       stage: { ...stage },
@@ -2878,6 +2918,7 @@ export class DocumentManager {
       tags: cloneTags(root.tags),
       ...(Object.keys(assets).length > 0 ? { assets } : {}),
       ...(Object.keys(symbols).length > 0 ? { symbols } : {}),
+      ...(Object.keys(shaders).length > 0 ? { shaders } : {}),
     };
   }
 
@@ -2898,6 +2939,9 @@ export class DocumentManager {
       const sym = normalizeSymbol(raw, key);
       if (sym) this.symbols.set(sym.id, sym);
     }
+    this.shaders = new Map(
+      Object.entries(normalizeCustomShaders(doc.shaders) ?? {}),
+    );
     this.assets = new Map(
       Object.entries(doc.assets ?? {}).filter(
         (entry): entry is [string, AssetMeta] =>
@@ -2912,11 +2956,15 @@ export class DocumentManager {
       track.kind = trackKind(track);
       if (track.kind !== "audio") {
         delete track.audio;
-      } else if (track.audio) {
-        track.audio = {
-          assetId: String(track.audio.assetId ?? ""),
-          startFrame: Math.round(Number(track.audio.startFrame) || 0),
-        };
+        track.fx = normalizeFxList(track.fx);
+      } else {
+        delete track.fx;
+        if (track.audio) {
+          track.audio = {
+            assetId: String(track.audio.assetId ?? ""),
+            startFrame: Math.round(Number(track.audio.startFrame) || 0),
+          };
+        }
       }
       track.locked = !!track.locked;
       track.keyframes.sort((a, b) => a.frameIndex - b.frameIndex);
@@ -2950,7 +2998,185 @@ export class DocumentManager {
     this.reloadCurrentFrame();
     this.syncContextBackdrop();
     this.onContextChanged?.();
+    this.bumpFxRevision();
     this.publish();
+  }
+
+  // ------------------------------------------------------------
+  // Per-layer shader FX & custom shaders
+  // ------------------------------------------------------------
+
+  private bumpFxRevision(): void {
+    fxRevisionStore.update((n) => n + 1);
+  }
+
+  private syncTrackFx(track: LayerTrack): void {
+    this.renderer.setLayerFx(track.id, track.fx ?? []);
+    const count = enabledFxCount(track.fx);
+    layerStore.update((s) => ({
+      ...s,
+      layers: s.layers.map((l) =>
+        l.id === track.id ? { ...l, fxCount: count } : l,
+      ),
+    }));
+    this.bumpFxRevision();
+  }
+
+  resolveShaderCode(shaderId: string): string | null {
+    return getBuiltinShader(shaderId)?.code ?? this.shaders.get(shaderId)?.code ?? null;
+  }
+
+  getLayerFx(layerId: string): LayerFxEntry[] {
+    const track = this.getTrack(layerId);
+    return track?.fx ? track.fx.map(cloneFxEntry) : [];
+  }
+
+  setLayerFx(layerId: string, fx: LayerFxEntry[]): boolean {
+    const track = this.getTrack(layerId);
+    if (!track || trackKind(track) === "audio") return false;
+    track.fx = fx.length > 0 ? fx.map(cloneFxEntry) : undefined;
+    this.syncTrackFx(track);
+    return true;
+  }
+
+  addLayerFx(
+    layerId: string,
+    shaderId: string,
+    params: Record<string, LayerFxParamValue> = {},
+  ): LayerFxEntry | null {
+    const track = this.getTrack(layerId);
+    if (!track || trackKind(track) === "audio") return null;
+    const entry: LayerFxEntry = {
+      id: generateFxId(),
+      shaderId,
+      enabled: true,
+      params: Object.fromEntries(
+        Object.entries(params).map(([k, v]) => [k, cloneParamValue(v)]),
+      ),
+    };
+    track.fx = [...(track.fx ?? []), entry];
+    this.syncTrackFx(track);
+    return cloneFxEntry(entry);
+  }
+
+  removeLayerFx(layerId: string, fxId: string): boolean {
+    const track = this.getTrack(layerId);
+    if (!track?.fx) return false;
+    const next = track.fx.filter((e) => e.id !== fxId);
+    if (next.length === track.fx.length) return false;
+    track.fx = next.length > 0 ? next : undefined;
+    this.syncTrackFx(track);
+    return true;
+  }
+
+  toggleLayerFx(layerId: string, fxId: string): boolean {
+    const track = this.getTrack(layerId);
+    const entry = track?.fx?.find((e) => e.id === fxId);
+    if (!track || !entry) return false;
+    entry.enabled = !entry.enabled;
+    this.syncTrackFx(track);
+    return true;
+  }
+
+  reorderLayerFx(layerId: string, fxId: string, delta: -1 | 1): boolean {
+    const track = this.getTrack(layerId);
+    if (!track?.fx || track.fx.length < 2) return false;
+    const index = track.fx.findIndex((e) => e.id === fxId);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= track.fx.length) return false;
+    const next = [...track.fx];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved!);
+    track.fx = next;
+    this.syncTrackFx(track);
+    return true;
+  }
+
+  setLayerFxParam(
+    layerId: string,
+    fxId: string,
+    paramName: string,
+    value: LayerFxParamValue,
+  ): boolean {
+    const track = this.getTrack(layerId);
+    const entry = track?.fx?.find((e) => e.id === fxId);
+    if (!track || !entry) return false;
+    entry.params[paramName] = cloneParamValue(value);
+    this.renderer.setLayerFx(track.id, track.fx ?? []);
+    this.bumpFxRevision();
+    return true;
+  }
+
+  listCustomShaders(): CustomShaderDef[] {
+    return [...this.shaders.values()].map((s) => ({ ...s }));
+  }
+
+  getCustomShader(shaderId: string): CustomShaderDef | null {
+    const def = this.shaders.get(shaderId);
+    return def ? { ...def } : null;
+  }
+
+  createCustomShader(name?: string, code = CUSTOM_SHADER_TEMPLATE): CustomShaderDef {
+    const used = new Set([...this.shaders.values()].map((s) => s.name));
+    let resolvedName = name?.trim();
+    if (!resolvedName) {
+      for (let n = 1; ; n++) {
+        const candidate = `Custom Shader ${n}`;
+        if (!used.has(candidate)) {
+          resolvedName = candidate;
+          break;
+        }
+      }
+    }
+    const def: CustomShaderDef = {
+      id: generateShaderId(),
+      name: resolvedName,
+      code,
+    };
+    this.shaders.set(def.id, def);
+    this.bumpFxRevision();
+    return { ...def };
+  }
+
+  updateCustomShader(
+    shaderId: string,
+    patch: { name?: string; code?: string },
+  ): boolean {
+    const def = this.shaders.get(shaderId);
+    if (!def) return false;
+    let changed = false;
+    if (patch.name !== undefined) {
+      const trimmed = patch.name.trim();
+      if (trimmed && trimmed !== def.name) {
+        def.name = trimmed;
+        changed = true;
+      }
+    }
+    if (patch.code !== undefined && patch.code !== def.code) {
+      def.code = patch.code;
+      changed = true;
+    }
+    if (!changed) return false;
+    this.renderer.requestRender();
+    this.bumpFxRevision();
+    return true;
+  }
+
+  deleteCustomShader(shaderId: string): boolean {
+    if (!this.shaders.delete(shaderId)) return false;
+    for (const track of this.allTracks()) {
+      if (!track.fx) continue;
+      const next = track.fx.filter((e) => e.shaderId !== shaderId);
+      if (next.length !== track.fx.length) {
+        track.fx = next.length > 0 ? next : undefined;
+      }
+    }
+    for (const track of this.tracks) {
+      this.renderer.setLayerFx(track.id, track.fx ?? []);
+    }
+    this.updateLayerStoreFromTracks(layerStore.get().activeLayerId);
+    this.bumpFxRevision();
+    return true;
   }
 
   // ------------------------------------------------------------

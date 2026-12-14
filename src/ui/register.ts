@@ -20,6 +20,7 @@ import "./panels/history-panel";
 import "./panels/keyboard-shortcuts-panel";
 import "./panels/startup-panel";
 import "./panels/layers-panel";
+import "./panels/layer-fx-popup";
 import "./panels/jog-wheel";
 import "./panels/contextual-actions-panel";
 import "./panels/magic-move-popup";
@@ -56,6 +57,7 @@ export { FlipCelKeyboardShortcutsPanel } from "./panels/keyboard-shortcuts-panel
 export { FlipCelHelpPopup } from "./panels/help-popup";
 export { FlipCelStartupPanel } from "./panels/startup-panel";
 export { FlipCelLayersPanel } from "./panels/layers-panel";
+export { FlipCelLayerFxPanel } from "./panels/layer-fx-popup";
 export { FlipCelWheelPanel } from "./panels/jog-wheel";
 export { FlipCelFunctionsPanel } from "./panels/contextual-actions-panel";
 export { FlipCelMagicMovePopup } from "./panels/magic-move-popup";
@@ -90,6 +92,7 @@ declare global {
     "flipcel-assist-panel": import("./panels/assist-panel").FlipCelAssistPanel;
     "flipcel-library-panel": import("./panels/library-panel").FlipCelLibraryPanel;
     "flipcel-layers-panel": import("./panels/layers-panel").FlipCelLayersPanel;
+    "flipcel-layer-fx-panel": import("./panels/layer-fx-popup").FlipCelLayerFxPanel;
     "flipcel-wheel-panel": import("./panels/jog-wheel").FlipCelWheelPanel;
     "flipcel-functions-panel": import("./panels/contextual-actions-panel").FlipCelFunctionsPanel;
     "flipcel-magic-move-popup": import("./panels/magic-move-popup").FlipCelMagicMovePopup;

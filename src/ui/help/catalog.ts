@@ -16,6 +16,7 @@ export type HelpId =
   | "tool.brush"
   | "tool.lasso"
   | "tool.shape"
+  | "tool.offset"
   | "tool.fill"
   | "tool.select"
   | "tool.direct-select"
@@ -87,6 +88,12 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
     body: "Drag out a circle, rect, star, and so on. Shift locks the proportions.",
     section: "Tools",
   },
+  "tool.offset": {
+    id: "tool.offset",
+    title: "Offset",
+    body: "Drag a shape. The outline follows the pointer, outside as a frame and inside as an inner outline. Outside path uses the expanded outline instead of the frame.",
+    section: "Tools",
+  },
   "tool.fill": {
     id: "tool.fill",
     title: "Fill",
@@ -108,7 +115,7 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
   "tool.create-points": {
     id: "tool.create-points",
     title: "Create Points",
-    body: "Click to drop points. Click the first one again to close. Shift keeps the line straight, horizontal or vertical.",
+    body: "Click and drag to place a point. The curve reshapes through the points. Click the first point to close. Shift locks a side; Ctrl flips Sharp corners.",
     section: "Tools",
   },
   "tool.artistic-text": {

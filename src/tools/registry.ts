@@ -17,6 +17,7 @@ import { magicMorph } from "./magic-morph";
 import { pan } from "./pan";
 import { eyedropper } from "./eyedropper";
 import { fill } from "./fill";
+import { offset } from "./offset";
 
 export type {
   ToggleSetting,
@@ -43,6 +44,7 @@ export { magicMorph } from "./magic-morph";
 export { pan } from "./pan";
 export { eyedropper } from "./eyedropper";
 export { fill } from "./fill";
+export { offset } from "./offset";
 
 // ============================================================
 // Tool Registry
@@ -52,6 +54,7 @@ export const tools = [
   brush,
   lasso,
   shape,
+  offset,
   fill,
   select,
   directSelect,

@@ -1,0 +1,131 @@
+/**
+ * Built-in per-layer GLSL fragment shaders and custom shader starter template.
+ *
+ * Every shader runs with a prepended WebGL2 header providing:
+ *   - u_tex (premultiplied RGBA sampler2D)
+ *   - u_resolution (vec2 surface pixel size)
+ *   - u_time (float timeline seconds = frame / fps)
+ *   - u_frame (float timeline frame index)
+ *   - u_stage_size (vec2 stage width, height in world px)
+ *   - stageUV(uv) -> camera-invariant [0..1] stage coordinate
+ *   - sampleStage(stUv) -> sample u_tex at a stage coordinate (transparent outside bounds)
+ */
+import type { BuiltinShaderDef } from "./types";
+
+export const BUILTIN_SHADERS: readonly BuiltinShaderDef[] = [
+  {
+    id: "opacity",
+    name: "Opacity",
+    builtin: true,
+    code: `uniform float u_opacity; // default=0.5 min=0.0 max=1.0 step=0.01
+
+vec4 effect(vec2 uv) {
+  return texture(u_tex, uv) * clamp(u_opacity, 0.0, 1.0);
+}`,
+  },
+  {
+    id: "blur",
+    name: "Blur",
+    builtin: true,
+    code: `uniform float u_radius; // default=8.0 min=0.0 max=64.0 step=0.5
+
+vec4 effect(vec2 uv) {
+  if (u_radius <= 0.001) return texture(u_tex, uv);
+  vec2 st = stageUV(uv);
+  vec2 stepUv = vec2(u_radius) / max(u_stage_size, vec2(1.0));
+  vec4 acc = texture(u_tex, uv);
+  float total = 1.0;
+  for (int r = 1; r <= 3; r++) {
+    float frac = float(r) / 3.0;
+    float w = exp(-2.0 * frac * frac);
+    float phase = float(r) * 0.39269908;
+    for (int i = 0; i < 8; i++) {
+      float a = float(i) * 0.78539816 + phase;
+      vec2 off = vec2(cos(a), sin(a)) * frac * stepUv;
+      acc += sampleStage(st + off) * w;
+      total += w;
+    }
+  }
+  return acc / total;
+}`,
+  },
+  {
+    id: "wiggle",
+    name: "Wiggle",
+    builtin: true,
+    code: `uniform float u_amplitude; // default=0.008 min=0.0 max=0.05 step=0.001
+uniform float u_frequency; // default=12.0 min=1.0 max=40.0 step=0.5
+uniform float u_speed;     // default=4.0 min=0.0 max=20.0 step=0.25
+
+vec4 effect(vec2 uv) {
+  vec2 st = stageUV(uv);
+  float t = u_time * u_speed;
+  vec2 offset = vec2(
+    sin(st.y * u_frequency + t) + 0.5 * cos(st.x * u_frequency * 0.7 - t * 1.3),
+    cos(st.x * u_frequency - t * 0.9) + 0.5 * sin(st.y * u_frequency * 0.8 + t * 1.1)
+  ) * u_amplitude;
+  return sampleStage(st + offset);
+}`,
+  },
+  {
+    id: "ripple",
+    name: "Ripple",
+    builtin: true,
+    code: `uniform float u_amplitude; // default=0.012 min=0.0 max=0.06 step=0.001
+uniform float u_frequency; // default=28.0 min=2.0 max=80.0 step=1.0
+uniform float u_speed;     // default=6.0 min=0.0 max=24.0 step=0.25
+uniform vec2 u_center;     // default=0.5,0.5 min=0.0 max=1.0 step=0.01
+
+vec4 effect(vec2 uv) {
+  vec2 st = stageUV(uv);
+  float aspect = u_stage_size.x / max(1.0, u_stage_size.y);
+  vec2 delta = st - u_center;
+  vec2 scaled = vec2(delta.x * aspect, delta.y);
+  float dist = length(scaled);
+  vec2 dir = dist > 1e-4 ? scaled / dist : vec2(0.0);
+  float wave = sin(dist * u_frequency - u_time * u_speed) * exp(-dist * 1.5);
+  vec2 offset = vec2(dir.x / aspect, dir.y) * wave * u_amplitude;
+  return sampleStage(st + offset);
+}`,
+  },
+  {
+    id: "shine",
+    name: "Shine",
+    builtin: true,
+    code: `uniform float u_angle;     // default=35.0 min=-180.0 max=180.0 step=1.0
+uniform float u_width;     // default=0.14 min=0.02 max=0.6 step=0.01
+uniform float u_speed;     // default=0.7 min=0.0 max=4.0 step=0.05
+uniform float u_intensity; // default=0.75 min=0.0 max=2.0 step=0.05
+uniform vec3 u_color;      // color default=1,1,1
+
+vec4 effect(vec2 uv) {
+  vec4 col = texture(u_tex, uv);
+  if (col.a <= 0.001) return col;
+  vec2 st = stageUV(uv) - 0.5;
+  float rad = radians(u_angle);
+  vec2 dir = vec2(cos(rad), sin(rad));
+  float proj = dot(st, dir);
+  float pos = fract(u_time * u_speed * 0.5) * 2.4 - 1.2;
+  float band = smoothstep(u_width, 0.0, abs(proj - pos));
+  vec3 rgb = col.rgb + u_color * (band * u_intensity * col.a);
+  return vec4(min(rgb, vec3(col.a)), col.a);
+}`,
+  },
+];
+
+export const BUILTIN_SHADER_MAP = new Map<string, BuiltinShaderDef>(
+  BUILTIN_SHADERS.map((s) => [s.id, s]),
+);
+
+export function getBuiltinShader(id: string): BuiltinShaderDef | undefined {
+  return BUILTIN_SHADER_MAP.get(id);
+}
+
+export const CUSTOM_SHADER_TEMPLATE = `uniform float u_amount; // default=0.5 min=0.0 max=1.0 step=0.01
+uniform vec3 u_tint;    // color default=1,0.5,0.2
+
+vec4 effect(vec2 uv) {
+  vec4 col = texture(u_tex, uv);
+  vec3 tinted = mix(col.rgb, u_tint * col.a, u_amount);
+  return vec4(tinted, col.a);
+}`;

@@ -83,6 +83,7 @@ import type {
   FlipCelLibraryPanel,
   FlipCelTopBarPanel,
   FlipCelLayersPanel,
+  FlipCelLayerFxPanel,
   FlipCelWheelPanel,
   FlipCelFunctionsPanel,
   FlipCelMagicMovePopup,
@@ -215,6 +216,7 @@ class App {
   private libraryPanel: FlipCelLibraryPanel;
   private topBarPanel: FlipCelTopBarPanel;
   private layersPanel: FlipCelLayersPanel;
+  private layerFxPanel: FlipCelLayerFxPanel;
   private wheelPanel: FlipCelWheelPanel;
   private functionsPanel: FlipCelFunctionsPanel;
   private magicMovePopup: FlipCelMagicMovePopup;
@@ -426,6 +428,64 @@ class App {
     this.libraryPanel = document.getElementById("library-panel") as FlipCelLibraryPanel;
     this.topBarPanel = document.getElementById("top-bar") as FlipCelTopBarPanel;
     this.layersPanel = document.getElementById("layers-panel") as FlipCelLayersPanel;
+    this.layerFxPanel = document.getElementById("layer-fx-panel") as FlipCelLayerFxPanel;
+    this.layerFxPanel.setHost({
+      getLayerFx: (layerId) => this.documentManager.getLayerFx(layerId),
+      listCustomShaders: () => this.documentManager.listCustomShaders(),
+      resolveShaderCode: (shaderId) => this.documentManager.resolveShaderCode(shaderId),
+      validateShader: (code) => this.renderer.validateShader(code),
+      addLayerFx: (layerId, shaderId, params) => {
+        const added = this.documentManager.addLayerFx(layerId, shaderId, params);
+        if (added) this.historyManager.snapshot("Add Layer FX");
+        return added;
+      },
+      removeLayerFx: (layerId, fxId) => {
+        if (this.documentManager.removeLayerFx(layerId, fxId)) {
+          this.historyManager.snapshot("Remove Layer FX");
+        }
+      },
+      toggleLayerFx: (layerId, fxId) => {
+        if (this.documentManager.toggleLayerFx(layerId, fxId)) {
+          this.historyManager.snapshot("Toggle Layer FX");
+        }
+      },
+      reorderLayerFx: (layerId, fxId, delta) => {
+        if (this.documentManager.reorderLayerFx(layerId, fxId, delta)) {
+          this.historyManager.snapshot("Reorder Layer FX");
+        }
+      },
+      setLayerFxParam: (layerId, fxId, name, value, commit) => {
+        if (this.documentManager.setLayerFxParam(layerId, fxId, name, value) && commit) {
+          this.historyManager.snapshot("Layer FX");
+        }
+      },
+      createCustomShader: (layerId, name, code, replaceFxId) => {
+        const shader = this.documentManager.createCustomShader(name, code);
+        let fxId: string | null = null;
+        if (replaceFxId) {
+          const list = this.documentManager.getLayerFx(layerId).map((e) =>
+            e.id === replaceFxId ? { ...e, shaderId: shader.id } : e,
+          );
+          this.documentManager.setLayerFx(layerId, list);
+          fxId = replaceFxId;
+        } else {
+          fxId = this.documentManager.addLayerFx(layerId, shader.id)?.id ?? null;
+        }
+        this.historyManager.snapshot("New Custom Shader");
+        return { shader, fxId };
+      },
+      updateCustomShader: (shaderId, patch, commit) => {
+        this.documentManager.updateCustomShader(shaderId, patch);
+        if (commit && this.documentManager.getCustomShader(shaderId)) {
+          this.historyManager.snapshot("Edit Shader");
+        }
+      },
+      deleteCustomShader: (shaderId) => {
+        if (this.documentManager.deleteCustomShader(shaderId)) {
+          this.historyManager.snapshot("Delete Shader");
+        }
+      },
+    });
     this.wheelPanel = document.getElementById("wheel-panel") as FlipCelWheelPanel;
     this.functionsPanel = document.getElementById("functions-panel") as FlipCelFunctionsPanel;
     this.magicMovePopup = document.getElementById(
@@ -797,6 +857,7 @@ class App {
       onLayerReorder: (order, movedId) => this.onLayerReorder(order, movedId),
       onLayerRename: (id, name) => this.onLayerRename(id, name),
       onLayerMergeDown: (layerId) => this.onLayerMergeDown(layerId),
+      onLayerFxOpen: (layerId, anchor) => void this.layerFxPanel.openForLayer(layerId, anchor),
       onSymbolPlace: (id, client) => void this.placeSymbolInstance(id, client),
       onSymbolEdit: (id) => void this.enterSymbol(id),
       onSymbolRename: (id, name) => this.onSymbolRename(id, name),

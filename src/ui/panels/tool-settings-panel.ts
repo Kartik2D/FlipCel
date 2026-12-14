@@ -691,11 +691,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       }
     }
 
-    if (
-      currentToolId === "lasso" ||
-      currentToolId === "shape" ||
-      currentToolId === "create-points"
-    ) {
+    if (currentToolId === "lasso" || currentToolId === "shape") {
       if (toolSettings.style !== "stroke") {
         schemaKeys = schemaKeys.filter(
           (key) => key !== "width" && key !== "scaleWithStage",

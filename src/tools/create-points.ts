@@ -1,24 +1,13 @@
 import type { ToolDefinition, SettingsSchema } from "./types";
-import {
-  paintModeSetting,
-  paintStyleSetting,
-  strokeWidthSetting,
-  traceSimplifySetting,
-  scaleWithStageSetting,
-} from "./paint-mode";
+import { paintModeSetting } from "./paint-mode";
 
 const createPointsSettings = {
   mode: paintModeSetting,
-  style: paintStyleSetting,
-  width: strokeWidthSetting,
-  simplify: traceSimplifySetting,
-  curve: {
-    type: "toggle",
-    options: ["smooth", "straight"] as const,
-    default: "smooth",
-    label: "Curve",
+  sharp: {
+    type: "checkbox" as const,
+    label: "Sharp corners",
+    default: false,
   },
-  scaleWithStage: scaleWithStageSetting,
 } as const satisfies SettingsSchema;
 
 export const createPoints: ToolDefinition<typeof createPointsSettings, "create-points"> = {
@@ -27,8 +16,6 @@ export const createPoints: ToolDefinition<typeof createPointsSettings, "create-p
   hotkey: "p",
   icon: "03",
   settings: createPointsSettings,
-  // Dock / Ctrl stay on curve type — paint mode is settings-only.
-  dockModeSetting: "curve",
 
   onStart() {},
   onMove() {},

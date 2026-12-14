@@ -1,0 +1,184 @@
+/**
+ * Layer FX checks: GLSL uniform parsing, stage-UV matrix round-trip, and v4
+ * persistence compatibility.
+ * Run with `npm run check:fx`.
+ */
+import assert from "node:assert/strict";
+import { BUILTIN_SHADERS } from "./builtins";
+import { computeStageUvMatrices } from "./fx-processor";
+import { hexToRgb, parseShaderParams, resolveParams, rgbToHex } from "./params";
+import { parseSerializedDocument } from "../../document/persistence";
+import type { Affine } from "../../vector/kernel";
+
+let failures = 0;
+function check(name: string, fn: () => void): void {
+  try {
+    fn();
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    failures++;
+    console.log(`FAIL ${name} — ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function mulMat3(a: Float32Array, b: Float32Array): Float32Array {
+  // Column-major 3x3 multiply: out = a * b
+  const out = new Float32Array(9);
+  for (let col = 0; col < 3; col++) {
+    for (let row = 0; row < 3; row++) {
+      out[col * 3 + row] =
+        a[0 * 3 + row]! * b[col * 3 + 0]! +
+        a[1 * 3 + row]! * b[col * 3 + 1]! +
+        a[2 * 3 + row]! * b[col * 3 + 2]!;
+    }
+  }
+  return out;
+}
+
+function applyMat3(m: Float32Array, x: number, y: number): [number, number] {
+  return [
+    m[0]! * x + m[3]! * y + m[6]!,
+    m[1]! * x + m[4]! * y + m[7]!,
+  ];
+}
+
+check("parseShaderParams extracts float, vec2, color, vec3, bool and skips reserved", () => {
+  const code = `
+    uniform sampler2D u_tex;
+    uniform float u_time;
+    uniform vec2 u_resolution;
+    /* uniform float u_commented_out; */
+    uniform float u_amount; // default=0.35 min=-1 max=2 step=0.05 label="Strength"
+    uniform vec2 u_center;  // default=0.25,0.75 min=0 max=1
+    uniform vec3 u_glow_color; // default=1,0.5,0
+    uniform vec3 u_axis;    // default=0,1,0
+    uniform bool u_invert;  // default=true
+    uniform float plain;
+  `;
+  const specs = parseShaderParams(code);
+  assert.deepEqual(
+    specs.map((s) => [s.name, s.type, s.label]),
+    [
+      ["u_amount", "float", "Strength"],
+      ["u_center", "vec2", "Center"],
+      ["u_glow_color", "color", "Glow Color"],
+      ["u_axis", "vec3", "Axis"],
+      ["u_invert", "bool", "Invert"],
+      ["plain", "float", "Plain"],
+    ],
+  );
+  assert.equal(specs[0]!.default, 0.35);
+  assert.equal(specs[0]!.min, -1);
+  assert.equal(specs[0]!.max, 2);
+  assert.equal(specs[0]!.step, 0.05);
+  assert.deepEqual(specs[1]!.default, [0.25, 0.75]);
+  assert.deepEqual(specs[2]!.default, [1, 0.5, 0]);
+  assert.equal(specs[4]!.default, 1);
+  assert.equal(specs[5]!.default, 0.5);
+
+  const resolved = resolveParams(specs, { u_amount: 99, u_invert: 0 });
+  assert.equal(resolved.u_amount, 2);
+  assert.equal(resolved.u_invert, 0);
+  assert.deepEqual(resolved.u_center, [0.25, 0.75]);
+});
+
+check("all built-in shaders declare parseable params", () => {
+  const byId = new Map(BUILTIN_SHADERS.map((s) => [s.id, parseShaderParams(s.code)]));
+  assert.deepEqual(byId.get("opacity")?.map((s) => s.name), ["u_opacity"]);
+  assert.deepEqual(byId.get("blur")?.map((s) => s.name), ["u_radius"]);
+  assert.deepEqual(byId.get("wiggle")?.map((s) => s.name), ["u_amplitude", "u_frequency", "u_speed"]);
+  assert.deepEqual(byId.get("ripple")?.map((s) => s.name), ["u_amplitude", "u_frequency", "u_speed", "u_center"]);
+  assert.deepEqual(byId.get("shine")?.map((s) => s.name), ["u_angle", "u_width", "u_speed", "u_intensity", "u_color"]);
+  assert.equal(byId.get("shine")?.[4]?.type, "color");
+});
+
+check("rgbToHex and hexToRgb round-trip", () => {
+  const hex = rgbToHex([1, 0.5, 0]);
+  assert.equal(hex, "#ff8000");
+  const rgb = hexToRgb(hex);
+  assert.ok(Math.abs(rgb[0] - 1) < 0.01);
+  assert.ok(Math.abs(rgb[1] - 0.5) < 0.01);
+  assert.ok(Math.abs(rgb[2] - 0) < 0.01);
+});
+
+check("computeStageUvMatrices is exact inverse across pan, zoom, rotation, and DPR", () => {
+  const angles = [0, 0.42, -1.17, Math.PI / 2];
+  for (const ang of angles) {
+    const scale = 2.35;
+    const cos = Math.cos(ang) * scale;
+    const sin = Math.sin(ang) * scale;
+    const view: Affine = [cos, sin, -sin, cos, 312.5, -88.25];
+    const { uvToStage, stageToUv } = computeStageUvMatrices(view, 1920, 1080, 1280, 720);
+    const prod = mulMat3(uvToStage, stageToUv);
+    const expected = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    for (let i = 0; i < 9; i++) {
+      assert.ok(Math.abs(prod[i]! - expected[i]!) < 1e-5, `index ${i}: ${prod[i]} != ${expected[i]}`);
+    }
+  }
+
+  // Identity export mapping: stage top-left (0,0) -> WebGL UV (0,1); bottom-right (1,1) -> (1,0).
+  const id = computeStageUvMatrices([1, 0, 0, 1, 0, 0], 1280, 720, 1280, 720);
+  const topLeft = applyMat3(id.stageToUv, 0, 0);
+  const bottomRight = applyMat3(id.stageToUv, 1, 1);
+  assert.ok(Math.abs(topLeft[0] - 0) < 1e-6 && Math.abs(topLeft[1] - 1) < 1e-6);
+  assert.ok(Math.abs(bottomRight[0] - 1) < 1e-6 && Math.abs(bottomRight[1] - 0) < 1e-6);
+});
+
+check("parseSerializedDocument preserves fx + custom shaders and remains v4-compatible", () => {
+  const legacy = parseSerializedDocument({
+    version: 4,
+    stage: { width: 1280, height: 720, color: "#ffffff" },
+    frameRate: 12,
+    duration: 24,
+    palette: [],
+    content: { "": "" },
+    tracks: [{ id: "l1", name: "Layer 1", visible: true, locked: false, keyframes: [] }],
+  });
+  assert.equal(legacy.shaders, undefined);
+  assert.equal(legacy.tracks[0]!.fx, undefined);
+
+  const withFx = parseSerializedDocument({
+    version: 4,
+    stage: { width: 1280, height: 720, color: "#ffffff" },
+    frameRate: 12,
+    duration: 24,
+    palette: [],
+    content: { "": "" },
+    shaders: {
+      "s1": { id: "s1", name: "Invert", code: "vec4 effect(vec2 uv) { return texture(u_tex, uv); }" },
+    },
+    tracks: [
+      {
+        id: "l1",
+        name: "Layer 1",
+        visible: true,
+        locked: false,
+        fx: [
+          { id: "fx1", shaderId: "opacity", enabled: true, params: { u_opacity: 0.6 } },
+          { id: "fx2", shaderId: "s1", enabled: false, params: { u_vec: [0.2, 0.8] } },
+        ],
+        keyframes: [],
+      },
+      {
+        id: "a1",
+        name: "Audio",
+        kind: "audio",
+        visible: true,
+        locked: false,
+        fx: [{ id: "bad", shaderId: "opacity", enabled: true, params: {} }],
+        keyframes: [],
+      },
+    ],
+  });
+  assert.equal(withFx.shaders?.s1?.name, "Invert");
+  assert.equal(withFx.tracks[0]!.fx?.length, 2);
+  assert.equal(withFx.tracks[0]!.fx?.[0]?.params.u_opacity, 0.6);
+  assert.equal(withFx.tracks[0]!.fx?.[1]?.enabled, false);
+  assert.equal(withFx.tracks[1]!.fx, undefined);
+});
+
+if (failures > 0) {
+  console.error(`${failures} check(s) failed`);
+  process.exit(1);
+}
+console.log("all fx checks passed");

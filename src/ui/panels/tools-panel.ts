@@ -44,6 +44,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
     "brush",
     "lasso",
     "shape",
+    "offset",
     "fill",
     "magnet",
     "eyedropper",
@@ -68,8 +69,8 @@ export class FlipCelToolsPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 56px;
-      --panel-min-width: 48px;
+      --panel-width: 112px;
+      --panel-min-width: 96px;
       --tools-header-h: 28px;
     }
 
@@ -119,7 +120,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
     .tools-rail .grid {
       display: grid;
-      grid-template-columns: 1fr;
+      grid-template-columns: 1fr 1fr;
       gap: var(--flipcel-space-1, 4px);
       width: 100%;
       min-width: 0;

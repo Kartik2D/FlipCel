@@ -423,16 +423,34 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .visibility-btn,
     .lock-btn,
     .merge-down-btn,
+    .fx-btn,
     .relink-btn {
       width: 100%;
       height: 100%;
       color: inherit;
     }
 
-    .merge-down-btn {
+    .merge-down-btn,
+    .fx-btn {
       font-size: var(--flipcel-block-font-size, 11px);
       font-weight: 600;
       letter-spacing: var(--flipcel-letter-spacing, -0.011em);
+    }
+
+    .fx-btn {
+      font-size: 9px;
+      font-weight: 700;
+    }
+
+    .fx-btn.has-fx {
+      background: var(--flipcel-accent, #5a74d8);
+      color: var(--flipcel-accent-contrast, #ffffff);
+      border-color: transparent;
+    }
+
+    .layer-item.active .fx-btn.has-fx {
+      background: color-mix(in srgb, var(--flipcel-accent-contrast, #fff) 32%, transparent);
+      color: inherit;
     }
 
     .merge-down-btn:disabled,
@@ -451,6 +469,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .layer-item:not(.active) .visibility-btn:hover:not(:disabled),
     .layer-item:not(.active) .lock-btn:hover:not(:disabled),
     .layer-item:not(.active) .merge-down-btn:hover:not(:disabled),
+    .layer-item:not(.active) .fx-btn:hover:not(:disabled),
     .layer-item:not(.active) .relink-btn:hover:not(:disabled) {
       filter: brightness(0.88);
     }
@@ -463,6 +482,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .layer-item.active .visibility-btn:hover:not(:disabled),
     .layer-item.active .lock-btn:hover:not(:disabled),
     .layer-item.active .merge-down-btn:hover:not(:disabled),
+    .layer-item.active .fx-btn:hover:not(:disabled),
     .layer-item.active .relink-btn:hover:not(:disabled) {
       background: color-mix(in srgb, var(--flipcel-accent-contrast, #fff) 32%, transparent);
       filter: none;
@@ -2410,6 +2430,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.emit("layer-merge-down", layerId);
   }
 
+  private openLayerFx(layerId: string, e: Event) {
+    e.stopPropagation();
+    this.emit("layer-fx-open", {
+      layerId,
+      anchor: e.currentTarget as HTMLElement,
+    });
+  }
+
   private deleteCurrentLayer() {
     const layerId = this.layers.value.activeLayerId;
     // Don't allow deleting the last regular layer (Stage doesn't count).
@@ -3232,7 +3260,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                     ${phosphorIcon("link", 14)}
                                   </button>
                                 `
-                              : html`
+                                : html`
+                                  <button
+                                    type="button"
+                                    class="layer-control fx-btn ${(layer.fxCount ?? 0) > 0 ? "has-fx" : ""}"
+                                    title=${(layer.fxCount ?? 0) > 0 ? `Layer FX (${layer.fxCount} active)` : "Layer FX"}
+                                    aria-label="Layer FX"
+                                    @click=${(e: Event) => this.openLayerFx(layer.id, e)}
+                                  >FX</button>
                                   <button
                                     type="button"
                                     class="layer-control merge-down-btn"

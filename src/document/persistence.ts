@@ -12,6 +12,7 @@ import type {
 } from "./document";
 import { trackKind } from "./document";
 import { normalizeSymbol } from "./symbols";
+import { normalizeCustomShaders, normalizeFxList } from "../render/fx/types";
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from "../state/index";
 import { AUTOSAVE_KEY, DOC_STORE, openDatabase } from "./assets";
 
@@ -49,12 +50,14 @@ function normalizeTrack(track: LayerTrack): LayerTrack {
           startFrame: Math.round(Number(track.audio.startFrame) || 0),
         }
       : undefined;
+  const fx = kind === "audio" ? undefined : normalizeFxList(track.fx);
   return {
     ...track,
     kind,
     locked: !!track.locked,
     visible: track.visible !== false,
     ...(audio ? { audio } : { audio: undefined }),
+    ...(fx ? { fx } : { fx: undefined }),
   };
 }
 
@@ -92,6 +95,7 @@ export function parseSerializedDocument(data: unknown): SerializedDocument {
   const palette = Array.isArray(doc.palette)
     ? doc.palette.filter((c): c is string => typeof c === "string")
     : [];
+  const shaders = normalizeCustomShaders(doc.shaders);
   return {
     version: 4,
     palette,
@@ -110,6 +114,7 @@ export function parseSerializedDocument(data: unknown): SerializedDocument {
     ...(Array.isArray(doc.tags) ? { tags: doc.tags } : {}),
     ...(assets ? { assets } : {}),
     ...(Object.keys(symbols).length > 0 ? { symbols } : {}),
+    ...(shaders ? { shaders } : {}),
   };
 }
 

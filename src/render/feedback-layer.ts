@@ -46,6 +46,9 @@ export class FeedbackLayer {
   private brushTip: BrushTip = "circle";
   private brushTipAngle = 0;
   private magnetSize = 120; // Magnet brush diameter in viewport/screen pixels
+  /** Offset-tool preview, in world px. */
+  private offsetPreview: Path2D | null = null;
+  private offsetPreviewColor = "#037ffc";
 
   /** Cached grid + symmetry guides at the current camera/prefs. */
   private staticCanvas: HTMLCanvasElement | null = null;
@@ -88,6 +91,13 @@ export class FeedbackLayer {
 
   setActiveTool(tool: ToolId) {
     this.activeTool = tool;
+    this.invalidate();
+  }
+
+  /** Live offset band. `null` clears it. */
+  setOffsetPreview(path: Path2D | null, color = this.offsetPreviewColor) {
+    this.offsetPreview = path;
+    if (color) this.offsetPreviewColor = color;
     this.invalidate();
   }
 
@@ -406,6 +416,20 @@ export class FeedbackLayer {
     ctx.stroke();
   }
 
+  private drawOffsetPreview(dpr: number) {
+    const path = this.offsetPreview;
+    const camera = this.camera;
+    if (!path || !camera) return;
+    const m = camera.getTransformMatrix();
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, m[5] * dpr);
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = this.offsetPreviewColor;
+    ctx.fill(path, "evenodd");
+    ctx.restore();
+  }
+
   private drawSnapGuides() {
     const guides = snapGuidesStore.get();
     if (guides.length === 0 || !this.camera) return;
@@ -521,6 +545,7 @@ export class FeedbackLayer {
     }
 
     this.drawSnapGuides();
+    this.drawOffsetPreview(dpr);
 
     // Brush tip outline (brush tool only; crosshair is the CSS cursor)
     if (this.currentCursor && this.shouldShowBrushSizeRing()) {

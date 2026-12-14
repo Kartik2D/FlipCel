@@ -181,11 +181,14 @@ function rasterizeFrame(
     ctx.fillStyle = stage.color || "#ffffff";
     ctx.fillRect(0, 0, w, h);
   }
+  const fps = Math.max(1, documentManager.getFrameRate());
+  const time = frame / fps;
   for (const layerId of trackIds) {
     const json = documentManager.getLayerContentAtFrame(layerId, frame);
     if (!json || isImageContent(json)) continue;
     const start = documentManager.getCoveringKeyframeFrame(layerId, frame) ?? frame;
-    renderer.drawContent(ctx, json, [1, 0, 0, 1, 0, 0], frame - start, 0, 1);
+    const fx = documentManager.getLayerFx(layerId);
+    renderer.drawContentWithFx(ctx, json, [1, 0, 0, 1, 0, 0], frame - start, fx, time, frame);
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   return out;

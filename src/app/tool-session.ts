@@ -52,11 +52,17 @@ import { isPaintModeModifierHeld, isConstrainScaleModifierHeld } from "../input/
 import { stampBrushStroke } from "../tools/brush";
 import { replaceLassoStroke } from "../tools/lasso";
 import { buildPrimitiveShape, isShapeKind } from "../tools/shape";
-import { clampStrokeWidth } from "../tools/paint-mode";
 import { fillAt } from "../editing/fill-region";
 import { simplifyRings } from "../editing/direct-select/fit-curve";
 import { commitPaint, pixelToWorldAffine, tracedSvgToWorldRings, viewportToWorldAffine, worldRings } from "../vector/paint";
-import type { Px } from "../vector/kernel";
+import { ringsToPath2D, type Ring, type Px } from "../vector/kernel";
+import {
+  offsetBand,
+  offsetOutsideRings,
+  prepareOffset,
+  signedBoundaryDistance,
+  type OffsetShape,
+} from "../geometry/offset";
 
 interface PixelQuickShapeState {
   tool: "brush" | "lasso";
@@ -116,40 +122,13 @@ export class ToolSession {
   /** Prevent overlapping paint-bucket operations from stacked clicks. */
   private fillBusy = false;
   private shapeSnapGuides: SnapGuide[] = [];
+  /** Face being offset, plus the band waiting to commit. */
+  private offsetShape: OffsetShape | null = null;
+  private offsetRings: Ring[] | null = null;
+  private offsetKey = "";
 
   constructor(deps: ToolSessionDeps) {
     this.deps = deps;
-    deps.createPointsController.setRasterStrokeCallback((pixelPoints, paint, clip) => {
-      void this.commitCreatePointsStroke(pixelPoints, paint, clip);
-    });
-  }
-
-  /** Create Points stroke style: raster closed outline → potrace. */
-  private async commitCreatePointsStroke(
-    pixelPoints: Point[],
-    paint: "add" | "subtract" | "inside",
-    clip: Px | null | undefined,
-  ): Promise<void> {
-    const { deps } = this;
-    if (pixelPoints.length < 2) return;
-    const width =
-      clampStrokeWidth(
-        (toolSettingsStore.get()["create-points"] as { width?: number } | undefined)
-          ?.width,
-      ) * paintSizeScale(deps.camera.zoom, "create-points");
-    const tc = deps.pixelCanvasManager.getToolContext();
-    tc.clear();
-    tc.ctx.beginPath();
-    tc.ctx.moveTo(pixelPoints[0].x, pixelPoints[0].y);
-    for (let i = 1; i < pixelPoints.length; i++) {
-      tc.ctx.lineTo(pixelPoints[i].x, pixelPoints[i].y);
-    }
-    tc.ctx.closePath();
-    tc.ctx.lineWidth = width;
-    tc.ctx.lineJoin = "round";
-    tc.ctx.lineCap = "round";
-    tc.ctx.stroke();
-    await this.commitTracedPixelCanvas("create-points", paint, clip);
   }
 
   private async commitTracedPixelCanvas(
@@ -371,7 +350,8 @@ export class ToolSession {
         tool === "magnet" ||
         tool === "magic-move" ||
         tool === "magic-morph" ||
-        tool === "fill")
+        tool === "fill" ||
+        tool === "offset")
     ) {
       deps.documentManager.setPlaying(false);
     }
@@ -470,6 +450,11 @@ export class ToolSession {
       return;
     }
 
+    if (tool === "offset") {
+      this.beginOffset(point);
+      return;
+    }
+
     if (tool === "brush" || tool === "lasso" || tool === "shape") {
       if (getEffectiveMode(tool) === "inside") {
         const hit = deps.renderer.hitTest(worldPoint, "active");
@@ -560,6 +545,11 @@ export class ToolSession {
     }
 
     if (tool === "fill") return;
+
+    if (tool === "offset") {
+      this.moveOffset(point);
+      return;
+    }
 
     // Start was refused (locked / non-vector layer): ignore the rest of the gesture.
     if (!this.pixelGestureActive) return;
@@ -660,6 +650,11 @@ export class ToolSession {
     }
 
     if (tool === "eyedropper" || tool === "fill") return;
+
+    if (tool === "offset") {
+      this.endOffset();
+      return;
+    }
 
     if (!this.pixelGestureActive) return;
     this.pixelGestureActive = false;
@@ -783,6 +778,11 @@ export class ToolSession {
 
     if (tool === "eyedropper" || tool === "fill") return;
 
+    if (tool === "offset") {
+      this.clearOffset();
+      return;
+    }
+
     this.resetPixelQuickShape();
     this.insideClipForStroke = undefined;
     this.clearShapeSnapGuides();
@@ -791,6 +791,61 @@ export class ToolSession {
     const settings = toolSettingsStore.get();
     deps.pixelCanvasManager.endTool(tool, settings);
     deps.pixelCanvasManager.clear();
+  }
+
+  private worldOf(point: Point): Px {
+    const vp = pixelToViewport(point, this.deps.getConfig());
+    return this.deps.camera.screenToWorld(vp.x, vp.y);
+  }
+
+  private beginOffset(point: Point): void {
+    this.clearOffset();
+    const art = this.deps.renderer.activeArt();
+    const world = this.worldOf(point);
+    if (!art || art.faceAt(world) === 0) return;
+    const copy = art.clone();
+    const face = copy.splitOffFace(world);
+    copy.free();
+    const rings = face.regions().flatMap((region) => region.rings);
+    face.free();
+    if (rings.length === 0) return;
+    this.offsetShape = prepareOffset(rings);
+    this.deps.feedbackLayer.setDrawingState(true);
+  }
+
+  private moveOffset(point: Point): void {
+    const shape = this.offsetShape;
+    if (!shape) return;
+    const signed = signedBoundaryDistance(shape, this.worldOf(point));
+    const outsideOnly = toolSettingsStore.get().offset.outsideOnly === true;
+    const key = `${outsideOnly ? 1 : 0}:${Math.round(signed)}`;
+    if (key === this.offsetKey) return;
+    this.offsetKey = key;
+    const distance = Math.abs(signed);
+    const rings = outsideOnly
+      ? offsetOutsideRings(shape, distance)
+      : offsetBand(shape, distance, signed < 0);
+    this.offsetRings = rings.length ? rings : null;
+    this.deps.feedbackLayer.setOffsetPreview(
+      this.offsetRings ? ringsToPath2D(this.offsetRings) : null,
+      colorStore.get(),
+    );
+  }
+
+  private endOffset(): void {
+    const rings = this.offsetRings;
+    this.clearOffset();
+    if (!rings || rings.length === 0) return;
+    const changed = commitPaint(this.deps.renderer, rings, "add", colorStore.get(), null);
+    if (changed) this.deps.historyManager.snapshot();
+  }
+
+  private clearOffset(): void {
+    this.offsetShape = null;
+    this.offsetRings = null;
+    this.offsetKey = "";
+    this.deps.feedbackLayer.setOffsetPreview(null);
+    this.deps.feedbackLayer.setDrawingState(false);
   }
 
   private snapShapePixel(point: Point): Point {

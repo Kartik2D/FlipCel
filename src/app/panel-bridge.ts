@@ -167,6 +167,7 @@ export type PanelBridgeDeps = {
   onLayerReorder: (order: string[], movedId: string) => void;
   onLayerRename: (id: string, name: string) => void;
   onLayerMergeDown: (layerId: string) => void;
+  onLayerFxOpen: (layerId: string, anchor: HTMLElement) => void;
   onSymbolPlace: (id: string, client?: { x: number; y: number }) => void;
   onSymbolEdit: (id: string) => void;
   onSymbolRename: (id: string, name: string) => void;
@@ -490,6 +491,12 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   layersPanel.addEventListener("layer-merge-down", (e: Event) => {
     const layerId = (e as CustomEvent<string>).detail;
     deps.onLayerMergeDown(layerId);
+  });
+  layersPanel.addEventListener("layer-fx-open", (e: Event) => {
+    const { layerId, anchor } = (
+      e as CustomEvent<{ layerId: string; anchor: HTMLElement }>
+    ).detail;
+    deps.onLayerFxOpen(layerId, anchor);
   });
 
   // Functions panel events
