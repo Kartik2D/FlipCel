@@ -23,6 +23,7 @@ export const RESERVED_UNIFORMS = new Set([
   "u_stage_size",
   "u_uv_to_stage",
   "u_stage_to_uv",
+  "u_src",
 ]);
 
 function stripBlockComments(code: string): string {

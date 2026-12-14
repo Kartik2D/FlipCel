@@ -217,9 +217,14 @@ export const timelinePanelStyles = css`
     flex: 0 0 auto;
   }
 
-  .strip-row.hidden,
-  .strip-row.locked {
-    opacity: 0.5;
+  .strip-row.hidden .frame-cell,
+  .strip-row.hidden .audio-clip {
+    filter: saturate(0.25) brightness(0.72);
+  }
+
+  .strip-row.hidden .span-pill,
+  .strip-row.hidden .span-dot {
+    opacity: 0.35;
   }
 
   /* Two stacked layers: frame squares underneath, span overlay on top. */

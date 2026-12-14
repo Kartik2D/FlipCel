@@ -8,7 +8,7 @@ const offsetSettings = {
   },
 } as const satisfies SettingsSchema;
 
-/** Click a shape and drag. Outside frames it; inside draws an inner outline. */
+/** Click a shape and drag right to expand outward, left for an inner outline. */
 export const offset: ToolDefinition<typeof offsetSettings, "offset"> = {
   id: "offset",
   name: "Offset",

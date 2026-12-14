@@ -13,6 +13,7 @@ import { PaintMode, mulAffine, transformRing, type Affine, type Px, type Ring } 
 import { expandSymmetry, parseSvgRings, svgSize } from "./rings";
 
 export type FlipPaintMode = "add" | "subtract" | "inside";
+export type CommitPaintMode = FlipPaintMode | "behind";
 
 /** Pixel-canvas → world. */
 export function pixelToWorldAffine(config: CanvasConfig, camera: Camera | null): Affine {
@@ -54,11 +55,12 @@ export function withSymmetry(rings: Ring[]): Ring[] {
  * - add: paint over.
  * - subtract: erase.
  * - inside: clip to the face under `insideAt` (or paint behind when none).
+ * - behind: paint only into empty regions behind existing art.
  */
 export function commitPaint(
   renderer: StageRenderer,
   rings: Ring[],
-  mode: FlipPaintMode,
+  mode: CommitPaintMode,
   hex: string,
   insideAt: Px | null,
 ): boolean {
@@ -66,6 +68,7 @@ export function commitPaint(
   if (expanded.length === 0) return false;
   if (mode === "subtract") return renderer.erase(expanded);
   const fill = renderer.getPalette().fillFor(hex);
+  if (mode === "behind") return renderer.paintBehind(expanded, fill);
   if (mode === "inside") {
     if (!insideAt) return renderer.paintBehind(expanded, fill);
     return renderer.paintInside(expanded, fill, insideAt);

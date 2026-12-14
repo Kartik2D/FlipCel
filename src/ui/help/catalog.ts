@@ -91,7 +91,7 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
   "tool.offset": {
     id: "tool.offset",
     title: "Offset",
-    body: "Drag a shape. The outline follows the pointer, outside as a frame and inside as an inner outline. Outside path uses the expanded outline instead of the frame.",
+    body: "Click a shape and drag right to expand outward or left for an inner outline. Outside path places the expanded outline behind existing art.",
     section: "Tools",
   },
   "tool.fill": {

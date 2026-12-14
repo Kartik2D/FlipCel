@@ -55,12 +55,20 @@ import { buildPrimitiveShape, isShapeKind } from "../tools/shape";
 import { fillAt } from "../editing/fill-region";
 import { simplifyRings } from "../editing/direct-select/fit-curve";
 import { commitPaint, pixelToWorldAffine, tracedSvgToWorldRings, viewportToWorldAffine, worldRings } from "../vector/paint";
-import { ringsToPath2D, type Ring, type Px } from "../vector/kernel";
+import {
+  BoolOp,
+  regionOpRings,
+  ringBounds,
+  ringsToPath2D,
+  type Bounds,
+  type Px,
+  type Ring,
+} from "../vector/kernel";
 import {
   offsetBand,
+  offsetDragDistance,
   offsetOutsideRings,
   prepareOffset,
-  signedBoundaryDistance,
   type OffsetShape,
 } from "../geometry/offset";
 
@@ -122,9 +130,12 @@ export class ToolSession {
   /** Prevent overlapping paint-bucket operations from stacked clicks. */
   private fillBusy = false;
   private shapeSnapGuides: SnapGuide[] = [];
-  /** Face being offset, plus the band waiting to commit. */
+  /** Face being offset, drag origin (viewport px), and rings waiting to commit. */
   private offsetShape: OffsetShape | null = null;
+  private offsetStartVp: Px | null = null;
+  private offsetLayerRegions: Array<{ rings: Ring[]; bounds: Bounds }> = [];
   private offsetRings: Ring[] | null = null;
+  private offsetBehind = false;
   private offsetKey = "";
 
   constructor(deps: ToolSessionDeps) {
@@ -793,15 +804,11 @@ export class ToolSession {
     deps.pixelCanvasManager.clear();
   }
 
-  private worldOf(point: Point): Px {
-    const vp = pixelToViewport(point, this.deps.getConfig());
-    return this.deps.camera.screenToWorld(vp.x, vp.y);
-  }
-
   private beginOffset(point: Point): void {
     this.clearOffset();
     const art = this.deps.renderer.activeArt();
-    const world = this.worldOf(point);
+    const vp = pixelToViewport(point, this.deps.getConfig());
+    const world = this.deps.camera.screenToWorld(vp.x, vp.y);
     if (!art || art.faceAt(world) === 0) return;
     const copy = art.clone();
     const face = copy.splitOffFace(world);
@@ -810,39 +817,77 @@ export class ToolSession {
     face.free();
     if (rings.length === 0) return;
     this.offsetShape = prepareOffset(rings);
+    this.offsetStartVp = { x: vp.x, y: vp.y };
+    this.offsetLayerRegions = [];
+    for (const region of art.regions()) {
+      const bounds = ringBounds(region.rings);
+      if (bounds) this.offsetLayerRegions.push({ rings: region.rings, bounds });
+    }
     this.deps.feedbackLayer.setDrawingState(true);
   }
 
   private moveOffset(point: Point): void {
     const shape = this.offsetShape;
-    if (!shape) return;
-    const signed = signedBoundaryDistance(shape, this.worldOf(point));
+    const startVp = this.offsetStartVp;
+    if (!shape || !startVp) return;
+    const vp = pixelToViewport(point, this.deps.getConfig());
+    const zoom = this.deps.camera.zoom || 1;
+    const signed = offsetDragDistance(vp.x - startVp.x, zoom);
     const outsideOnly = toolSettingsStore.get().offset.outsideOnly === true;
-    const key = `${outsideOnly ? 1 : 0}:${Math.round(signed)}`;
+    const effective = outsideOnly ? Math.max(0, signed) : signed;
+    const key = `${outsideOnly ? 1 : 0}:${Math.round(effective * zoom)}`;
     if (key === this.offsetKey) return;
     this.offsetKey = key;
-    const distance = Math.abs(signed);
-    const rings = outsideOnly
-      ? offsetOutsideRings(shape, distance)
-      : offsetBand(shape, distance, signed < 0);
+    const distance = Math.abs(effective);
+    const rings =
+      distance === 0
+        ? []
+        : outsideOnly
+          ? offsetOutsideRings(shape, distance)
+          : offsetBand(shape, distance, effective < 0);
     this.offsetRings = rings.length ? rings : null;
+    this.offsetBehind = outsideOnly;
+    let previewRings = this.offsetRings;
+    if (previewRings && outsideOnly) {
+      const b = ringBounds(previewRings);
+      if (b) {
+        const occluders: Ring[] = [];
+        for (const r of this.offsetLayerRegions) {
+          if (boundsOverlap(b, r.bounds)) occluders.push(...r.rings);
+        }
+        if (occluders.length > 0) {
+          const clipped = regionOpRings(previewRings, occluders, BoolOp.Subtract);
+          previewRings = clipped.length ? clipped : null;
+        }
+      }
+    }
     this.deps.feedbackLayer.setOffsetPreview(
-      this.offsetRings ? ringsToPath2D(this.offsetRings) : null,
+      previewRings ? ringsToPath2D(previewRings) : null,
       colorStore.get(),
     );
   }
 
   private endOffset(): void {
     const rings = this.offsetRings;
+    const behind = this.offsetBehind;
     this.clearOffset();
     if (!rings || rings.length === 0) return;
-    const changed = commitPaint(this.deps.renderer, rings, "add", colorStore.get(), null);
+    const changed = commitPaint(
+      this.deps.renderer,
+      rings,
+      behind ? "behind" : "add",
+      colorStore.get(),
+      null,
+    );
     if (changed) this.deps.historyManager.snapshot();
   }
 
   private clearOffset(): void {
     this.offsetShape = null;
+    this.offsetStartVp = null;
+    this.offsetLayerRegions = [];
     this.offsetRings = null;
+    this.offsetBehind = false;
     this.offsetKey = "";
     this.deps.feedbackLayer.setOffsetPreview(null);
     this.deps.feedbackLayer.setDrawingState(false);
@@ -867,6 +912,15 @@ export class ToolSession {
     this.shapeSnapGuides = [];
     setSnapGuides([]);
   }
+}
+
+function boundsOverlap(a: Bounds, b: Bounds): boolean {
+  return (
+    a.x <= b.x + b.width &&
+    a.x + a.width >= b.x &&
+    a.y <= b.y + b.height &&
+    a.y + a.height >= b.y
+  );
 }
 
 /** Screen-pixel simplify amount for `tool`, converted into world px. 0 skips the refit. */

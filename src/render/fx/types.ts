@@ -6,7 +6,7 @@ export type LayerFxParamValue = number | number[];
 
 export interface LayerFxEntry {
   id: string;
-  /** Built-in id ("opacity", "wiggle", ...) or document custom shader id. */
+  /** Built-in id ("opacity", "blur", ...) or document custom shader id. */
   shaderId: string;
   enabled: boolean;
   params: Record<string, LayerFxParamValue>;

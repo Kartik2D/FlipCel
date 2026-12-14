@@ -12,6 +12,121 @@
  */
 import type { BuiltinShaderDef, LayerFxEntry, LayerFxParamValue } from "./types";
 
+/** 33-tap gaussian. Outermost tap sits at 3 sigma, so `radius` is the visible extent. */
+const GAUSS_LIB = `vec2 worldPxToUv(vec2 worldPx) {
+  return (u_stage_to_uv * vec3(worldPx / max(u_stage_size, vec2(1.0)), 0.0)).xy;
+}
+
+vec4 blurAxis(vec2 uv, vec2 axis, float radius) {
+  if (radius < 0.15) return texture(u_tex, uv);
+  vec2 stepUv = worldPxToUv(axis * (radius / 16.0));
+  vec4 acc = vec4(0.0);
+  float sum = 0.0;
+  for (int i = -16; i <= 16; i++) {
+    float x = float(i);
+    float w = exp(-0.017578125 * x * x);
+    acc += texture(u_tex, uv + stepUv * x) * w;
+    sum += w;
+  }
+  return acc / max(sum, 0.0001);
+}`;
+
+const BLUR_UNIFORMS = `uniform float u_radius; // default=8.0 min=0.0 max=80.0 step=0.5 label="Radius"
+uniform float u_angle; // default=0.0 min=-180.0 max=180.0 step=1.0 label="Angle"
+uniform float u_roundness; // default=1.0 min=0.0 max=1.0 step=0.01 label="Roundness"`;
+
+const SHADOW_BLUR_UNIFORM = `uniform float u_blur; // default=6.0 min=0.0 max=80.0 step=0.5 label="Blur"`;
+
+const SHADOW_UNIFORMS = `uniform float u_angle; // default=45.0 min=-180.0 max=180.0 step=1.0 label="Angle"
+uniform float u_distance; // default=17.0 min=0.0 max=200.0 step=1.0 label="Distance"
+${SHADOW_BLUR_UNIFORM}
+uniform float u_spread; // default=0.0 min=0.0 max=1.0 step=0.01 label="Spread"
+uniform float u_opacity; // default=0.5 min=0.0 max=1.0 step=0.01 label="Opacity"
+uniform vec3 u_color; // color default=0,0,0 label="Color"`;
+
+const SHADOW_ALPHA = `float shadeAlpha(float a) {
+  a = mix(a, smoothstep(0.0, 0.08, a), clamp(u_spread, 0.0, 1.0));
+  return clamp(a, 0.0, 1.0) * clamp(u_opacity, 0.0, 1.0);
+}
+
+vec4 compositeShadow(vec4 sharp, float a) {
+  vec4 shadow = vec4(u_color * a, a);
+  return sharp + shadow * (1.0 - sharp.a);
+}`;
+
+const BLUR_MAJOR = `${BLUR_UNIFORMS}
+${GAUSS_LIB}
+vec4 effect(vec2 uv) {
+  float ang = radians(u_angle);
+  return blurAxis(uv, vec2(cos(ang), sin(ang)), max(u_radius, 0.0));
+}`;
+
+const BLUR_MINOR = `${BLUR_UNIFORMS}
+${GAUSS_LIB}
+vec4 effect(vec2 uv) {
+  float ang = radians(u_angle);
+  vec2 major = vec2(cos(ang), sin(ang));
+  return blurAxis(uv, vec2(-major.y, major.x), max(u_radius, 0.0) * clamp(u_roundness, 0.0, 1.0));
+}`;
+
+const SHADOW_BLUR_H = `${SHADOW_BLUR_UNIFORM}
+${GAUSS_LIB}
+vec4 effect(vec2 uv) {
+  return blurAxis(uv, vec2(1.0, 0.0), max(u_blur, 0.0));
+}`;
+
+const SHADOW_BLUR_V = `${SHADOW_UNIFORMS}
+uniform sampler2D u_src;
+${GAUSS_LIB}
+${SHADOW_ALPHA}
+vec4 effect(vec2 uv) {
+  float ang = radians(u_angle);
+  vec2 off = worldPxToUv(vec2(cos(ang), sin(ang)) * u_distance);
+  float a = shadeAlpha(blurAxis(uv - off, vec2(0.0, 1.0), max(u_blur, 0.0)).a);
+  return compositeShadow(texture(u_src, uv), a);
+}`;
+
+const SHADOW_HARD = `${SHADOW_UNIFORMS}
+vec2 worldPxToUv(vec2 worldPx) {
+  return (u_stage_to_uv * vec3(worldPx / max(u_stage_size, vec2(1.0)), 0.0)).xy;
+}
+${SHADOW_ALPHA}
+vec4 effect(vec2 uv) {
+  float ang = radians(u_angle);
+  vec2 off = worldPxToUv(vec2(cos(ang), sin(ang)) * u_distance);
+  return compositeShadow(texture(u_tex, uv), shadeAlpha(texture(u_tex, uv - off).a));
+}`;
+
+export interface BuiltinGpuPass {
+  code: string;
+  /** Sample the texture the previous pass read, so a blur can keep the sharp image. */
+  samplePrevInput?: boolean;
+}
+
+/**
+ * Built-ins that run as more than one draw. `null` means "use the shader source".
+ * An empty list is an identity (radius 0) and emits no pass.
+ */
+export function expandBuiltinPasses(
+  shaderId: string,
+  params: Record<string, LayerFxParamValue>,
+): BuiltinGpuPass[] | null {
+  if (shaderId === "blur") {
+    const radius = paramNum(params.u_radius, 8);
+    if (radius < 0.15) return [];
+    const passes: BuiltinGpuPass[] = [{ code: BLUR_MAJOR }];
+    if (radius * Math.max(0, paramNum(params.u_roundness, 1)) >= 0.15) {
+      passes.push({ code: BLUR_MINOR });
+    }
+    return passes;
+  }
+  if (shaderId === "shadow") {
+    if (paramNum(params.u_blur, 6) < 0.15) return [{ code: SHADOW_HARD }];
+    return [{ code: SHADOW_BLUR_H }, { code: SHADOW_BLUR_V, samplePrevInput: true }];
+  }
+  return null;
+}
+
 export const BUILTIN_SHADERS: readonly BuiltinShaderDef[] = [
   {
     id: "opacity",
@@ -27,65 +142,33 @@ vec4 effect(vec2 uv) {
     id: "blur",
     name: "Blur",
     builtin: true,
-    code: `uniform float u_radius; // default=8.0 min=0.0 max=64.0 step=0.5
-
-vec4 effect(vec2 uv) {
-  if (u_radius <= 0.001) return texture(u_tex, uv);
-  vec2 st = stageUV(uv);
-  vec2 stepUv = vec2(u_radius) / max(u_stage_size, vec2(1.0));
-  vec4 acc = texture(u_tex, uv);
-  float total = 1.0;
-  for (int r = 1; r <= 3; r++) {
-    float frac = float(r) / 3.0;
-    float w = exp(-2.0 * frac * frac);
-    float phase = float(r) * 0.39269908;
-    for (int i = 0; i < 8; i++) {
-      float a = float(i) * 0.78539816 + phase;
-      vec2 off = vec2(cos(a), sin(a)) * frac * stepUv;
-      acc += sampleStage(st + off) * w;
-      total += w;
+    // Slider source and the "Duplicate as custom" shader. The live effect runs
+    // BLUR_MAJOR then BLUR_MINOR (separable) instead of this single pass.
+    code: `${BLUR_UNIFORMS}
+${GAUSS_LIB}
+vec4 blurDisk(vec2 uv, vec2 major, float radiusMajor, vec2 minor, float radiusMinor) {
+  if (radiusMajor < 0.15 && radiusMinor < 0.15) return texture(u_tex, uv);
+  vec4 acc = vec4(0.0);
+  float sum = 0.0;
+  for (int y = -16; y <= 16; y++) {
+    float fy = float(y);
+    float wy = exp(-0.017578125 * fy * fy);
+    for (int x = -16; x <= 16; x++) {
+      float fx = float(x);
+      float wx = exp(-0.017578125 * fx * fx);
+      vec2 p = major * (radiusMajor / 16.0) * fx + minor * (radiusMinor / 16.0) * fy;
+      acc += texture(u_tex, uv + worldPxToUv(p)) * wx * wy;
+      sum += wx * wy;
     }
   }
-  return acc / total;
-}`,
-  },
-  {
-    id: "wiggle",
-    name: "Wiggle",
-    builtin: true,
-    code: `uniform float u_amplitude; // default=0.008 min=0.0 max=0.05 step=0.001
-uniform float u_frequency; // default=12.0 min=1.0 max=40.0 step=0.5
-uniform float u_speed;     // default=4.0 min=0.0 max=20.0 step=0.25
+  return acc / max(sum, 0.0001);
+}
 
 vec4 effect(vec2 uv) {
-  vec2 st = stageUV(uv);
-  float t = u_time * u_speed;
-  vec2 offset = vec2(
-    sin(st.y * u_frequency + t) + 0.5 * cos(st.x * u_frequency * 0.7 - t * 1.3),
-    cos(st.x * u_frequency - t * 0.9) + 0.5 * sin(st.y * u_frequency * 0.8 + t * 1.1)
-  ) * u_amplitude;
-  return sampleStage(st + offset);
-}`,
-  },
-  {
-    id: "ripple",
-    name: "Ripple",
-    builtin: true,
-    code: `uniform float u_amplitude; // default=0.012 min=0.0 max=0.06 step=0.001
-uniform float u_frequency; // default=28.0 min=2.0 max=80.0 step=1.0
-uniform float u_speed;     // default=6.0 min=0.0 max=24.0 step=0.25
-uniform vec2 u_center;     // default=0.5,0.5 min=0.0 max=1.0 step=0.01
-
-vec4 effect(vec2 uv) {
-  vec2 st = stageUV(uv);
-  float aspect = u_stage_size.x / max(1.0, u_stage_size.y);
-  vec2 delta = st - u_center;
-  vec2 scaled = vec2(delta.x * aspect, delta.y);
-  float dist = length(scaled);
-  vec2 dir = dist > 1e-4 ? scaled / dist : vec2(0.0);
-  float wave = sin(dist * u_frequency - u_time * u_speed) * exp(-dist * 1.5);
-  vec2 offset = vec2(dir.x / aspect, dir.y) * wave * u_amplitude;
-  return sampleStage(st + offset);
+  float rad = max(u_radius, 0.0);
+  float ang = radians(u_angle);
+  vec2 major = vec2(cos(ang), sin(ang));
+  return blurDisk(uv, major, rad, vec2(-major.y, major.x), rad * clamp(u_roundness, 0.0, 1.0));
 }`,
   },
   {
@@ -115,37 +198,29 @@ vec4 effect(vec2 uv) {
     id: "shadow",
     name: "Shadow",
     builtin: true,
-    code: `uniform vec2 u_offset;   // default=12,12 min=-100 max=100 step=1
-uniform float u_blur;    // default=6.0 min=0 max=32 step=0.5
-uniform float u_opacity; // default=0.5 min=0 max=1 step=0.01
-uniform vec3 u_color;    // color default=0,0,0
-
-vec4 effect(vec2 uv) {
-  vec4 col = texture(u_tex, uv);
-  vec2 st = stageUV(uv);
-  vec2 invStage = 1.0 / max(u_stage_size, vec2(1.0));
-  vec2 baseSt = st - u_offset * invStage;
-
-  float shadowA = sampleStage(baseSt).a;
-  if (u_blur > 0.001) {
-    vec2 rad = vec2(u_blur) * invStage;
-    float total = 1.0;
-    for (int r = 1; r <= 2; r++) {
-      float frac = float(r) * 0.5;
-      float w = exp(-2.0 * frac * frac);
-      float phase = float(r) * 0.39269908;
-      for (int i = 0; i < 8; i++) {
-        float a = float(i) * 0.78539816 + phase;
-        shadowA += sampleStage(baseSt + vec2(cos(a), sin(a)) * frac * rad).a * w;
-        total += w;
-      }
+    code: `${SHADOW_UNIFORMS}
+${GAUSS_LIB}
+vec4 blurDisk(vec2 uv, float radius) {
+  if (radius < 0.15) return texture(u_tex, uv);
+  vec4 acc = vec4(0.0);
+  float sum = 0.0;
+  for (int y = -16; y <= 16; y++) {
+    float fy = float(y);
+    float wy = exp(-0.017578125 * fy * fy);
+    for (int x = -16; x <= 16; x++) {
+      float fx = float(x);
+      float wx = exp(-0.017578125 * fx * fx);
+      acc += texture(u_tex, uv + worldPxToUv(vec2(fx, fy) * (radius / 16.0))) * wx * wy;
+      sum += wx * wy;
     }
-    shadowA /= total;
   }
-
-  float a = clamp(shadowA * u_opacity, 0.0, 1.0);
-  vec4 shadow = vec4(u_color * a, a);
-  return col + shadow * (1.0 - col.a);
+  return acc / max(sum, 0.0001);
+}
+${SHADOW_ALPHA}
+vec4 effect(vec2 uv) {
+  float ang = radians(u_angle);
+  vec2 off = worldPxToUv(vec2(cos(ang), sin(ang)) * u_distance);
+  return compositeShadow(texture(u_tex, uv), shadeAlpha(blurDisk(uv - off, max(u_blur, 0.0)).a));
 }`,
   },
   {
@@ -220,18 +295,9 @@ function paramNum(v: LayerFxParamValue | undefined, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
-function paramVec2(v: LayerFxParamValue | undefined, fx: number, fy: number): [number, number] {
-  if (Array.isArray(v) && v.length >= 2) {
-    const x = Number.isFinite(v[0]) ? v[0]! : fx;
-    const y = Number.isFinite(v[1]) ? v[1]! : fy;
-    return [x, y];
-  }
-  return [fx, fy];
-}
-
 /**
  * Conservative world-space padding needed around a layer's artwork bounds so
- * stacked FX passes (blur, drop shadow, wiggle, ripple, etc.) never clip.
+ * stacked FX passes (blur, drop shadow, line boil, etc.) never clip.
  */
 export function computeFxWorldPadding(
   fx: readonly LayerFxEntry[],
@@ -261,27 +327,11 @@ export function computeFxWorldPadding(
         bottom += r;
         break;
       }
-      case "wiggle": {
-        const amp = Math.max(0, paramNum(p.u_amplitude, 0.008));
-        const px = Math.ceil(1.5 * amp * sw) + 2;
-        const py = Math.ceil(1.5 * amp * sh) + 2;
-        left += px;
-        right += px;
-        top += py;
-        bottom += py;
-        break;
-      }
-      case "ripple": {
-        const amp = Math.max(0, paramNum(p.u_amplitude, 0.012));
-        const pad = Math.ceil(amp * Math.max(sw, sh)) + 2;
-        left += pad;
-        top += pad;
-        right += pad;
-        bottom += pad;
-        break;
-      }
       case "shadow": {
-        const [ox, oy] = paramVec2(p.u_offset, 12, 12);
+        const ang = (paramNum(p.u_angle, 45) * Math.PI) / 180;
+        const dist = Math.max(0, paramNum(p.u_distance, 17));
+        const ox = Math.cos(ang) * dist;
+        const oy = Math.sin(ang) * dist;
         const blur = Math.ceil(Math.max(0, paramNum(p.u_blur, 6)));
         left += Math.max(0, Math.ceil(-ox)) + blur + 2;
         right += Math.max(0, Math.ceil(ox)) + blur + 2;

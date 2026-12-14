@@ -296,8 +296,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
       cursor: grabbing;
     }
 
-    .layer-item.hidden {
-      opacity: 0.5;
+    .layer-item.hidden .layer-name {
+      opacity: 0.45;
     }
 
     /* Row being drag-reordered: lifted above its siblings, which animate
@@ -378,7 +378,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
       filter: brightness(0.97);
     }
 
-    .layer-item.active .layer-control,
     .layer-item.active .layer-name-cell {
       background: var(--flipcel-accent, var(--panel-accent, #b5a04a));
       color: var(--flipcel-accent-contrast, #ffffff);
@@ -437,28 +436,20 @@ export class FlipCelLayersPanel extends FloatingPanel {
       letter-spacing: var(--flipcel-letter-spacing, -0.011em);
     }
 
-    .layer-item .layer-control.fx-btn,
-    .layer-item.active .layer-control.fx-btn {
+    .layer-control.fx-btn {
       font-size: 9px;
       font-weight: 700;
-      background: var(--block-depth-color, var(--flipcel-panel-depth));
-      color: var(--block-border, var(--flipcel-panel-border));
     }
 
-    .layer-item .layer-control.fx-btn.has-fx,
-    .layer-item.active .layer-control.fx-btn.has-fx {
-      background: var(--flipcel-accent, #5a74d8);
-      color: var(--flipcel-accent-contrast, #ffffff);
-      border-color: transparent;
-    }
-
-    .layer-item .layer-control.fx-btn:hover:not(:disabled) {
-      filter: brightness(1.12);
+    .lock-btn.on,
+    .fx-btn.has-fx {
+      background: var(--flipcel-accent-muted, rgba(90, 116, 216, 0.35));
+      color: var(--flipcel-text-primary, #f0f0f0);
     }
 
     .merge-down-btn:disabled,
     .relink-btn:disabled {
-      opacity: 0.35;
+      color: color-mix(in srgb, var(--flipcel-text-muted, #999) 40%, transparent);
       cursor: default;
     }
 
@@ -469,24 +460,16 @@ export class FlipCelLayersPanel extends FloatingPanel {
       display: block;
     }
 
-    .layer-item:not(.active) .visibility-btn:hover:not(:disabled),
-    .layer-item:not(.active) .lock-btn:hover:not(:disabled),
-    .layer-item:not(.active) .merge-down-btn:hover:not(:disabled),
-    .layer-item:not(.active) .relink-btn:hover:not(:disabled) {
-      filter: brightness(0.88);
+    .layer-item .visibility-btn:hover:not(:disabled),
+    .layer-item .lock-btn:hover:not(:disabled),
+    .layer-item .merge-down-btn:hover:not(:disabled),
+    .layer-item .relink-btn:hover:not(:disabled),
+    .layer-item .fx-btn:hover:not(:disabled) {
+      filter: brightness(1.18);
     }
 
-    .visibility-btn.dim,
-    .lock-btn.dim {
-      opacity: 0.72;
-    }
-
-    .layer-item.active .visibility-btn:hover:not(:disabled),
-    .layer-item.active .lock-btn:hover:not(:disabled),
-    .layer-item.active .merge-down-btn:hover:not(:disabled),
-    .layer-item.active .relink-btn:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--flipcel-accent-contrast, #fff) 32%, transparent);
-      filter: none;
+    .visibility-btn.dim {
+      color: color-mix(in srgb, var(--flipcel-text-muted, #999) 45%, transparent);
     }
   `;
 
@@ -3188,7 +3171,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                           <div class="layer-row-controls">
                             <button
                               type="button"
-                              class="layer-control lock-btn ${layer.locked ? "dim" : ""}"
+                              class="layer-control lock-btn ${layer.locked ? "on" : ""}"
                               data-help="layers.lock"
                               aria-label=${layer.locked ? "Unlock layer" : "Lock layer"}
                               @click=${(e: Event) => this.toggleLock(layer.id, e)}

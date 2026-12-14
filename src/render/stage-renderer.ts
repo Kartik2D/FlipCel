@@ -50,7 +50,7 @@ import { drawTransformChrome } from "./selection-chrome";
 import { scheduler, Surface } from "./frame-scheduler";
 import type { SelectionHandle } from "./selection-types";
 import { cloneFxEntry, type LayerFxEntry } from "./fx/types";
-import { computeFxWorldPadding } from "./fx/builtins";
+import { computeFxWorldPadding, expandBuiltinPasses } from "./fx/builtins";
 import { LayerFxProcessor, shaderTimeDependencies, type FxPassInput } from "./fx/fx-processor";
 
 export type { SelectionHandle, SelectionHandleId } from "./selection-types";
@@ -167,6 +167,16 @@ function outlinePathOf(art: VectorLayer): Path2D {
   const path = new Path2D();
   for (const f of art.faces()) path.addPath(f.path);
   outlinePaths.set(art, { digest, path });
+  return path;
+}
+
+/**
+ * Same outline in view pixels. Stroking the world path under `m` puts the
+ * dash pattern in shape space, so dashes grow and shrink with the selection.
+ */
+function viewOutlinePath(art: VectorLayer, m: Affine): Path2D {
+  const path = new Path2D();
+  path.addPath(outlinePathOf(art), new DOMMatrix(m));
   return path;
 }
 
@@ -1556,6 +1566,17 @@ export class StageRenderer {
     const passes: FxPassInput[] = [];
     for (const entry of fx) {
       if (!entry.enabled) continue;
+      const expanded = expandBuiltinPasses(entry.shaderId, entry.params);
+      if (expanded !== null) {
+        for (const pass of expanded) {
+          passes.push({
+            code: pass.code,
+            params: entry.params,
+            samplePrevInput: pass.samplePrevInput,
+          });
+        }
+        continue;
+      }
       const code = this.shaderResolver(entry.shaderId);
       if (!code) continue;
       passes.push({ code, params: entry.params });
@@ -1977,25 +1998,26 @@ export class StageRenderer {
           { style: "#ffffff", width: 3.5, alpha: 1, dash: [6, 5] },
           { style: "#000000", width: 1.5, alpha: 1, dash: [6, 5] },
         ];
+    // View-space paths, once per part. Dash length is in the stroke's user
+    // space, which on the chrome canvas is CSS pixels (DPR is already set).
+    const outlines = parts.map((p) =>
+      p.base.isEmpty() ? null : viewOutlinePath(p.base, mulAffine(cam, p.xf)),
+    );
     ctx.save();
     ctx.lineJoin = "round";
     for (const pass of passes) {
       ctx.setLineDash(pass.dash);
       ctx.strokeStyle = pass.style;
+      ctx.lineWidth = pass.width;
       ctx.globalAlpha = pass.alpha;
-      for (const p of parts) {
-        const m = mulAffine(cam, p.xf);
-        const zoom = Math.hypot(m[0], m[1]) || 1;
-        ctx.save();
-        ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        ctx.lineWidth = pass.width / zoom;
-        ctx.stroke(outlinePathOf(p.base));
-        ctx.restore();
+      for (let i = 0; i < parts.length; i++) {
+        const path = outlines[i];
+        if (path) ctx.stroke(path);
+        const p = parts[i]!;
         for (const inst of p.instances) {
           const b = this.instanceBounds({ ...inst, matrix: mulAffine(p.xf, inst.matrix) }, 0);
           if (!b) continue;
           const sb = transformBounds(b, cam)!;
-          ctx.lineWidth = pass.width;
           ctx.strokeRect(sb.x, sb.y, sb.width, sb.height);
         }
       }

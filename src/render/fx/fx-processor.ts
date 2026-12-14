@@ -12,6 +12,8 @@ import { parseShaderParams, resolveParams } from "./params";
 export interface FxPassInput {
   code: string;
   params: Record<string, LayerFxParamValue>;
+  /** Bind `u_src` to the texture the previous pass sampled. */
+  samplePrevInput?: boolean;
 }
 
 export interface FxRenderContext {
@@ -170,6 +172,8 @@ interface FxSizeSlot {
   sourceTex: WebGLTexture;
   fbos: [WebGLFramebuffer, WebGLFramebuffer] | null;
   fboTex: [WebGLTexture, WebGLTexture] | null;
+  /** Copy of a ping-pong target when a later pass must both read and replace it. */
+  holdTex: WebGLTexture | null;
 }
 
 const MAX_PROGRAM_CACHE = 64;
@@ -269,6 +273,7 @@ export class LayerFxProcessor {
       gl.deleteFramebuffer(slot.fbos[0]);
       gl.deleteFramebuffer(slot.fbos[1]);
     }
+    if (slot.holdTex) gl.deleteTexture(slot.holdTex);
   }
 
   private acquireSlot(
@@ -294,7 +299,7 @@ export class LayerFxProcessor {
       }
       const sourceTex = this.createImmutableTexture(gl, w, h);
       if (!sourceTex) return null;
-      slot = { w, h, sourceTex, fbos: null, fboTex: null };
+      slot = { w, h, sourceTex, fbos: null, fboTex: null, holdTex: null };
       this.slots.set(key, slot);
     }
 
@@ -410,6 +415,7 @@ export class LayerFxProcessor {
     const names = [
       "u_flip_out",
       "u_tex",
+      "u_src",
       "u_resolution",
       "u_time",
       "u_frame",
@@ -482,6 +488,9 @@ export class LayerFxProcessor {
     gl.bindVertexArray(this.vao);
 
     let inputTex: WebGLTexture = slot.sourceTex;
+    let inputFbo: WebGLFramebuffer | null = null;
+    let prevInput: WebGLTexture = slot.sourceTex;
+    let prevFbo: WebGLFramebuffer | null = null;
 
     for (let i = 0; i < compiled.length; i++) {
       const { entry, pass } = compiled[i]!;
@@ -509,6 +518,29 @@ export class LayerFxProcessor {
       if (flipLoc) gl.uniform1f(flipLoc, isLast ? -1.0 : 1.0);
       const texLoc = u.get("u_tex");
       if (texLoc) gl.uniform1i(texLoc, 0);
+      if (pass.samplePrevInput) {
+        const srcLoc = u.get("u_src");
+        if (srcLoc) {
+          const drawFbo = isLast ? null : slot.fbos![i % 2]!;
+          let srcTex = prevInput;
+          // The sharp snapshot lives in the FBO this pass is about to overwrite.
+          if (prevFbo && drawFbo === prevFbo) {
+            if (!slot.holdTex) slot.holdTex = this.createImmutableTexture(gl, w, h);
+            if (slot.holdTex) {
+              gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevFbo);
+              gl.activeTexture(gl.TEXTURE1);
+              gl.bindTexture(gl.TEXTURE_2D, slot.holdTex);
+              gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+              gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawFbo);
+              srcTex = slot.holdTex;
+            }
+          }
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, srcTex);
+          gl.uniform1i(srcLoc, 1);
+          gl.activeTexture(gl.TEXTURE0);
+        }
+      }
       const resLoc = u.get("u_resolution");
       if (resLoc) gl.uniform2f(resLoc, w, h);
       const timeLoc = u.get("u_time");
@@ -541,7 +573,10 @@ export class LayerFxProcessor {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (!isLast) {
-        inputTex = slot.fboTex![i % 2];
+        prevInput = inputTex;
+        prevFbo = inputFbo;
+        inputTex = slot.fboTex![i % 2]!;
+        inputFbo = slot.fbos![i % 2]!;
       }
     }
 

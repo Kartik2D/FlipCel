@@ -4,7 +4,7 @@
  * Run with `npm run check:fx`.
  */
 import assert from "node:assert/strict";
-import { BUILTIN_SHADERS, computeFxWorldPadding } from "./builtins";
+import { BUILTIN_SHADERS, computeFxWorldPadding, expandBuiltinPasses } from "./builtins";
 import { computeStageUvMatrices, shaderTimeDependencies } from "./fx-processor";
 import { hexToRgb, parseShaderParams, resolveParams, rgbToHex } from "./params";
 import { parseSerializedDocument } from "../../document/persistence";
@@ -85,13 +85,20 @@ check("parseShaderParams extracts float, vec2, color, vec3, bool and skips reser
 check("all built-in shaders declare parseable params", () => {
   const byId = new Map(BUILTIN_SHADERS.map((s) => [s.id, parseShaderParams(s.code)]));
   assert.deepEqual(byId.get("opacity")?.map((s) => s.name), ["u_opacity"]);
-  assert.deepEqual(byId.get("blur")?.map((s) => s.name), ["u_radius"]);
-  assert.deepEqual(byId.get("wiggle")?.map((s) => s.name), ["u_amplitude", "u_frequency", "u_speed"]);
-  assert.deepEqual(byId.get("ripple")?.map((s) => s.name), ["u_amplitude", "u_frequency", "u_speed", "u_center"]);
+  assert.deepEqual(byId.get("blur")?.map((s) => s.name), ["u_radius", "u_angle", "u_roundness"]);
+  assert.equal(byId.get("wiggle"), undefined);
+  assert.equal(byId.get("ripple"), undefined);
   assert.deepEqual(byId.get("shine")?.map((s) => s.name), ["u_angle", "u_width", "u_speed", "u_intensity", "u_color"]);
   assert.equal(byId.get("shine")?.[4]?.type, "color");
-  assert.deepEqual(byId.get("shadow")?.map((s) => s.name), ["u_offset", "u_blur", "u_opacity", "u_color"]);
-  assert.equal(byId.get("shadow")?.[3]?.type, "color");
+  assert.deepEqual(byId.get("shadow")?.map((s) => s.name), [
+    "u_angle",
+    "u_distance",
+    "u_blur",
+    "u_spread",
+    "u_opacity",
+    "u_color",
+  ]);
+  assert.equal(byId.get("shadow")?.[5]?.type, "color");
   assert.deepEqual(byId.get("line-boil")?.map((s) => s.name), ["u_strength", "u_scale", "u_hold"]);
   assert.deepEqual(byId.get("pixelate")?.map((s) => s.name), ["u_pixel_size"]);
 });
@@ -150,15 +157,27 @@ check("computeFxWorldPadding computes directional built-in pads and flags custom
   assert.deepEqual(staticPad, { left: 0, top: 0, right: 0, bottom: 0, hasCustom: false });
 
   const shadowPad = computeFxWorldPadding(
-    [{ id: "2", shaderId: "shadow", enabled: true, params: { u_offset: [20, -10], u_blur: 6 } }],
+    [{ id: "2", shaderId: "shadow", enabled: true, params: { u_angle: 0, u_distance: 20, u_blur: 6 } }],
     1280,
     720,
   );
   assert.equal(shadowPad.hasCustom, false);
   assert.equal(shadowPad.left, 8);
   assert.equal(shadowPad.right, 28);
-  assert.equal(shadowPad.top, 18);
+  assert.equal(shadowPad.top, 8);
   assert.equal(shadowPad.bottom, 8);
+
+  const blurPasses = expandBuiltinPasses("blur", {});
+  assert.equal(blurPasses?.length, 2);
+  assert.equal(blurPasses?.some((p) => p.code.includes("0.78539816")), false);
+  assert.equal(expandBuiltinPasses("blur", { u_radius: 0 })?.length, 0);
+  assert.equal(expandBuiltinPasses("blur", { u_roundness: 0 })?.length, 1);
+  const softShadow = expandBuiltinPasses("shadow", {});
+  assert.equal(softShadow?.length, 2);
+  assert.equal(softShadow?.[1]?.samplePrevInput, true);
+  assert.equal(softShadow?.[1]?.code.includes("u_src"), true);
+  assert.equal(expandBuiltinPasses("shadow", { u_blur: 0 })?.length, 1);
+  assert.equal(expandBuiltinPasses("wiggle", {}), null);
 
   const customPad = computeFxWorldPadding(
     [{ id: "3", shaderId: "custom-1", enabled: true, params: {} }],
@@ -175,8 +194,6 @@ check("shaderTimeDependencies identifies static vs time/frame-driven shaders", (
   assert.deepEqual(byId.get("blur"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("shadow"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("pixelate"), { usesTime: false, usesFrame: false });
-  assert.deepEqual(byId.get("wiggle"), { usesTime: true, usesFrame: false });
-  assert.deepEqual(byId.get("ripple"), { usesTime: true, usesFrame: false });
   assert.deepEqual(byId.get("shine"), { usesTime: true, usesFrame: false });
   assert.deepEqual(byId.get("line-boil"), { usesTime: false, usesFrame: true });
   assert.deepEqual(

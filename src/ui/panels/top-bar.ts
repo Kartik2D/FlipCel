@@ -709,13 +709,14 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       if (!panel.visible || panel.detached) return;
       const el = document.getElementById(panel.id) as ToggleablePanel | null;
       if (!el) return;
-      // Own panel, its dock toggle, or a nested popup (import/color/help).
+      // Own panel, its dock toggle, a nested popup, or the layer FX panel.
       if (path.includes(el)) return;
       const keepOpen = path.some(
         (node) =>
           node instanceof HTMLElement &&
           (node.getAttribute("data-panel-trigger") === panel.id ||
-            node.hasAttribute("data-popup")),
+            node.hasAttribute("data-popup") ||
+            (panel.id === "layers-panel" && node.id === "layer-fx-panel")),
       );
       if (keepOpen) return;
       el.hidePanel();
