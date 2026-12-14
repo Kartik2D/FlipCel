@@ -437,20 +437,23 @@ export class FlipCelLayersPanel extends FloatingPanel {
       letter-spacing: var(--flipcel-letter-spacing, -0.011em);
     }
 
-    .fx-btn {
+    .layer-item .layer-control.fx-btn,
+    .layer-item.active .layer-control.fx-btn {
       font-size: 9px;
       font-weight: 700;
+      background: var(--block-depth-color, var(--flipcel-panel-depth));
+      color: var(--block-border, var(--flipcel-panel-border));
     }
 
-    .fx-btn.has-fx {
+    .layer-item .layer-control.fx-btn.has-fx,
+    .layer-item.active .layer-control.fx-btn.has-fx {
       background: var(--flipcel-accent, #5a74d8);
       color: var(--flipcel-accent-contrast, #ffffff);
       border-color: transparent;
     }
 
-    .layer-item.active .fx-btn.has-fx {
-      background: color-mix(in srgb, var(--flipcel-accent-contrast, #fff) 32%, transparent);
-      color: inherit;
+    .layer-item .layer-control.fx-btn:hover:not(:disabled) {
+      filter: brightness(1.12);
     }
 
     .merge-down-btn:disabled,
@@ -469,7 +472,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .layer-item:not(.active) .visibility-btn:hover:not(:disabled),
     .layer-item:not(.active) .lock-btn:hover:not(:disabled),
     .layer-item:not(.active) .merge-down-btn:hover:not(:disabled),
-    .layer-item:not(.active) .fx-btn:hover:not(:disabled),
     .layer-item:not(.active) .relink-btn:hover:not(:disabled) {
       filter: brightness(0.88);
     }
@@ -482,7 +484,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .layer-item.active .visibility-btn:hover:not(:disabled),
     .layer-item.active .lock-btn:hover:not(:disabled),
     .layer-item.active .merge-down-btn:hover:not(:disabled),
-    .layer-item.active .fx-btn:hover:not(:disabled),
     .layer-item.active .relink-btn:hover:not(:disabled) {
       background: color-mix(in srgb, var(--flipcel-accent-contrast, #fff) 32%, transparent);
       filter: none;

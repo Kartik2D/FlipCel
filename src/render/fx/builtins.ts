@@ -111,6 +111,83 @@ vec4 effect(vec2 uv) {
   return vec4(min(rgb, vec3(col.a)), col.a);
 }`,
   },
+  {
+    id: "shadow",
+    name: "Shadow",
+    builtin: true,
+    code: `uniform vec2 u_offset;   // default=12,12 min=-100 max=100 step=1
+uniform float u_blur;    // default=6.0 min=0 max=32 step=0.5
+uniform float u_opacity; // default=0.5 min=0 max=1 step=0.01
+uniform vec3 u_color;    // color default=0,0,0
+
+vec4 effect(vec2 uv) {
+  vec4 col = texture(u_tex, uv);
+  vec2 st = stageUV(uv);
+  vec2 invStage = 1.0 / max(u_stage_size, vec2(1.0));
+  vec2 baseSt = st - u_offset * invStage;
+
+  float shadowA = sampleStage(baseSt).a;
+  if (u_blur > 0.001) {
+    vec2 rad = vec2(u_blur) * invStage;
+    float total = 1.0;
+    for (int r = 1; r <= 2; r++) {
+      float frac = float(r) * 0.5;
+      float w = exp(-2.0 * frac * frac);
+      float phase = float(r) * 0.39269908;
+      for (int i = 0; i < 8; i++) {
+        float a = float(i) * 0.78539816 + phase;
+        shadowA += sampleStage(baseSt + vec2(cos(a), sin(a)) * frac * rad).a * w;
+        total += w;
+      }
+    }
+    shadowA /= total;
+  }
+
+  float a = clamp(shadowA * u_opacity, 0.0, 1.0);
+  vec4 shadow = vec4(u_color * a, a);
+  return col + shadow * (1.0 - col.a);
+}`,
+  },
+  {
+    id: "line-boil",
+    name: "Line Boil",
+    builtin: true,
+    code: `uniform float u_strength; // default=0.004 min=0 max=0.02 step=0.001
+uniform float u_scale;    // default=18.0 min=2 max=60 step=1
+uniform float u_hold;     // default=2.0 min=1 max=8 step=1
+
+vec2 hash2(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453) * 2.0 - 1.0;
+}
+
+vec4 effect(vec2 uv) {
+  vec2 st = stageUV(uv);
+  float stepF = floor(u_frame / max(1.0, u_hold));
+  vec2 cell = floor(st * u_scale);
+  vec2 f = smoothstep(0.0, 1.0, fract(st * u_scale));
+  vec2 a = hash2(cell + stepF * 13.7);
+  vec2 b = hash2(cell + vec2(1.0, 0.0) + stepF * 13.7);
+  vec2 c = hash2(cell + vec2(0.0, 1.0) + stepF * 13.7);
+  vec2 d = hash2(cell + vec2(1.0, 1.0) + stepF * 13.7);
+  vec2 n = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  return sampleStage(st + n * u_strength);
+}`,
+  },
+  {
+    id: "pixelate",
+    name: "Pixelate",
+    builtin: true,
+    code: `uniform float u_pixel_size; // default=8.0 min=1 max=64 step=1
+
+vec4 effect(vec2 uv) {
+  float s = max(1.0, u_pixel_size);
+  vec2 st = stageUV(uv);
+  vec2 grid = u_stage_size / s;
+  vec2 snapped = (floor(st * grid) + 0.5) / grid;
+  return sampleStage(snapped);
+}`,
+  },
 ];
 
 export const BUILTIN_SHADER_MAP = new Map<string, BuiltinShaderDef>(

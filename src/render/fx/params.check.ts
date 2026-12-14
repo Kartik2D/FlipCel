@@ -90,6 +90,10 @@ check("all built-in shaders declare parseable params", () => {
   assert.deepEqual(byId.get("ripple")?.map((s) => s.name), ["u_amplitude", "u_frequency", "u_speed", "u_center"]);
   assert.deepEqual(byId.get("shine")?.map((s) => s.name), ["u_angle", "u_width", "u_speed", "u_intensity", "u_color"]);
   assert.equal(byId.get("shine")?.[4]?.type, "color");
+  assert.deepEqual(byId.get("shadow")?.map((s) => s.name), ["u_offset", "u_blur", "u_opacity", "u_color"]);
+  assert.equal(byId.get("shadow")?.[3]?.type, "color");
+  assert.deepEqual(byId.get("line-boil")?.map((s) => s.name), ["u_strength", "u_scale", "u_hold"]);
+  assert.deepEqual(byId.get("pixelate")?.map((s) => s.name), ["u_pixel_size"]);
 });
 
 check("rgbToHex and hexToRgb round-trip", () => {
