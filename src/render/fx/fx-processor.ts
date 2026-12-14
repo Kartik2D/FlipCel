@@ -32,9 +32,10 @@ export interface StageUvMatrices {
 /**
  * Pure affine math for camera-invariant shader coordinates.
  *
- * WebGL texture UV has (0,0) at bottom-left and (1,1) at top-right (matching
- * UNPACK_FLIP_Y_WEBGL = true). Stage UV has (0,0) at stage top-left and (1,1)
- * at stage bottom-right.
+ * Textures are uploaded with `UNPACK_FLIP_Y_WEBGL = 0` so UV (0,0) is top-left
+ * and (1,1) is bottom-right, matching Canvas2D and stage UV ((0,0) stage
+ * top-left, (1,1) stage bottom-right). The final pass flips `gl_Position.y` so
+ * WebGL canvas readback via `ctx.drawImage()` lands right-side up.
  */
 export function computeStageUvMatrices(
   view: Affine,
@@ -65,23 +66,23 @@ export function computeStageUvMatrices(
     if_ = -(ib * e + id * f);
   }
 
-  // uv -> canvas device px: px = u * w, py = (1 - v) * h
+  // uv -> canvas device px: px = u * w, py = v * h
   // canvas device px -> world: wx = ia*px + ic*py + ie, wy = ib*px + id*py + if_
   // world -> stage uv: sx = wx / sw, sy = wy / sh
   const m00 = (ia * w) / sw;
-  const m01 = (-ic * h) / sw;
-  const m02 = (ic * h + ie) / sw;
+  const m01 = (ic * h) / sw;
+  const m02 = ie / sw;
   const m10 = (ib * w) / sh;
-  const m11 = (-id * h) / sh;
-  const m12 = (id * h + if_) / sh;
+  const m11 = (id * h) / sh;
+  const m12 = if_ / sh;
 
   // stage uv -> world -> canvas device px -> uv
   const n00 = (a * sw) / w;
   const n01 = (c * sh) / w;
   const n02 = e / w;
-  const n10 = (-b * sw) / h;
-  const n11 = (-d * sh) / h;
-  const n12 = 1 - f / h;
+  const n10 = (b * sw) / h;
+  const n11 = (d * sh) / h;
+  const n12 = f / h;
 
   // WebGL mat3 is column-major.
   return {
@@ -90,8 +91,20 @@ export function computeStageUvMatrices(
   };
 }
 
+/** Detect whether a GLSL snippet references timeline uniforms outside comments. */
+export function shaderTimeDependencies(code: string): { usesTime: boolean; usesFrame: boolean } {
+  const stripped = code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  return {
+    usesTime: /\bu_time\b/.test(stripped),
+    usesFrame: /\bu_frame\b/.test(stripped),
+  };
+}
+
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
+uniform float u_flip_out;
 out vec2 v_uv;
 void main() {
   // Fullscreen triangle covering [-1, 1]^2 with zero vertex buffer setup.
@@ -100,7 +113,7 @@ void main() {
     (gl_VertexID == 2) ? 3.0 : -1.0
   );
   v_uv = pos * 0.5 + 0.5;
-  gl_Position = vec4(pos, 0.0, 1.0);
+  gl_Position = vec4(pos.x, pos.y * u_flip_out, 0.0, 1.0);
 }`;
 
 const FRAGMENT_HEADER = `#version 300 es
@@ -151,18 +164,25 @@ interface CompiledProgram {
   uniforms: Map<string, WebGLUniformLocation | null>;
 }
 
+interface FxSizeSlot {
+  w: number;
+  h: number;
+  sourceTex: WebGLTexture;
+  fbos: [WebGLFramebuffer, WebGLFramebuffer] | null;
+  fboTex: [WebGLTexture, WebGLTexture] | null;
+}
+
 const MAX_PROGRAM_CACHE = 64;
+const MAX_SIZE_SLOTS = 6;
 
 export class LayerFxProcessor {
   private canvas: HTMLCanvasElement | null = null;
   private gl: WebGL2RenderingContext | null = null;
   private vao: WebGLVertexArrayObject | null = null;
   private vertexShader: WebGLShader | null = null;
-  private sourceTex: WebGLTexture | null = null;
-  private fbos: [WebGLFramebuffer | null, WebGLFramebuffer | null] = [null, null];
-  private fboTex: [WebGLTexture | null, WebGLTexture | null] = [null, null];
-  private width = 0;
-  private height = 0;
+  private slots = new Map<string, FxSizeSlot>();
+  private canvasW = 0;
+  private canvasH = 0;
   private programs = new Map<string, CompiledProgram>();
   private unavailable = false;
 
@@ -191,7 +211,7 @@ export class LayerFxProcessor {
       antialias: false,
       depth: false,
       stencil: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
     });
     if (!gl) {
       this.unavailable = true;
@@ -201,15 +221,15 @@ export class LayerFxProcessor {
     this.gl = gl;
     this.vao = gl.createVertexArray();
     this.vertexShader = this.compileStage(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC).shader;
-    this.sourceTex = this.createTexture(gl);
-    this.fboTex = [this.createTexture(gl), this.createTexture(gl)];
-    this.fbos = [gl.createFramebuffer(), gl.createFramebuffer()];
-    this.width = 0;
-    this.height = 0;
+    this.slots.clear();
+    this.canvasW = 0;
+    this.canvasH = 0;
 
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
     return gl;
   }
 
@@ -217,15 +237,17 @@ export class LayerFxProcessor {
     this.gl = null;
     this.vao = null;
     this.vertexShader = null;
-    this.sourceTex = null;
-    this.fbos = [null, null];
-    this.fboTex = [null, null];
-    this.width = 0;
-    this.height = 0;
+    this.slots.clear();
+    this.canvasW = 0;
+    this.canvasH = 0;
     this.programs.clear();
   }
 
-  private createTexture(gl: WebGL2RenderingContext): WebGLTexture | null {
+  private createImmutableTexture(
+    gl: WebGL2RenderingContext,
+    w: number,
+    h: number,
+  ): WebGLTexture | null {
     const tex = gl.createTexture();
     if (!tex) return null;
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -233,27 +255,80 @@ export class LayerFxProcessor {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
     return tex;
   }
 
-  private ensureSize(gl: WebGL2RenderingContext, width: number, height: number): void {
-    if (this.width === width && this.height === height) return;
-    this.width = width;
-    this.height = height;
-    if (this.canvas) {
-      this.canvas.width = width;
-      this.canvas.height = height;
+  private deleteSlot(gl: WebGL2RenderingContext, slot: FxSizeSlot): void {
+    gl.deleteTexture(slot.sourceTex);
+    if (slot.fboTex) {
+      gl.deleteTexture(slot.fboTex[0]);
+      gl.deleteTexture(slot.fboTex[1]);
     }
-    for (let i = 0; i < 2; i++) {
-      const tex = this.fboTex[i];
-      const fbo = this.fbos[i];
-      if (!tex || !fbo) continue;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (slot.fbos) {
+      gl.deleteFramebuffer(slot.fbos[0]);
+      gl.deleteFramebuffer(slot.fbos[1]);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  private acquireSlot(
+    gl: WebGL2RenderingContext,
+    w: number,
+    h: number,
+    needFbo: boolean,
+  ): FxSizeSlot | null {
+    const key = `${w}x${h}`;
+    let slot = this.slots.get(key);
+    if (slot) {
+      // Refresh LRU position.
+      this.slots.delete(key);
+      this.slots.set(key, slot);
+    } else {
+      if (this.slots.size >= MAX_SIZE_SLOTS) {
+        const oldestKey = this.slots.keys().next().value;
+        if (oldestKey !== undefined) {
+          const old = this.slots.get(oldestKey);
+          if (old) this.deleteSlot(gl, old);
+          this.slots.delete(oldestKey);
+        }
+      }
+      const sourceTex = this.createImmutableTexture(gl, w, h);
+      if (!sourceTex) return null;
+      slot = { w, h, sourceTex, fbos: null, fboTex: null };
+      this.slots.set(key, slot);
+    }
+
+    if (needFbo && !slot.fbos) {
+      const t0 = this.createImmutableTexture(gl, w, h);
+      const t1 = this.createImmutableTexture(gl, w, h);
+      const f0 = gl.createFramebuffer();
+      const f1 = gl.createFramebuffer();
+      if (!t0 || !t1 || !f0 || !f1) {
+        if (t0) gl.deleteTexture(t0);
+        if (t1) gl.deleteTexture(t1);
+        if (f0) gl.deleteFramebuffer(f0);
+        if (f1) gl.deleteFramebuffer(f1);
+        return null;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t0, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f1);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t1, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      slot.fboTex = [t0, t1];
+      slot.fbos = [f0, f1];
+    }
+
+    return slot;
+  }
+
+  private ensureCanvasCapacity(w: number, h: number): void {
+    if (!this.canvas) return;
+    if (w <= this.canvasW && h <= this.canvasH) return;
+    this.canvasW = Math.max(this.canvasW, w);
+    this.canvasH = Math.max(this.canvasH, h);
+    this.canvas.width = this.canvasW;
+    this.canvas.height = this.canvasH;
   }
 
   private compileStage(
@@ -333,6 +408,7 @@ export class LayerFxProcessor {
 
     const uniforms = new Map<string, WebGLUniformLocation | null>();
     const names = [
+      "u_flip_out",
       "u_tex",
       "u_resolution",
       "u_time",
@@ -361,6 +437,10 @@ export class LayerFxProcessor {
   /**
    * Run all valid passes over `sourceCanvas` and return the processed WebGL
    * canvas, or null if WebGL2 is unavailable or no pass compiled cleanly.
+   *
+   * Note: the returned canvas may be larger than `sourceCanvas` (high-water-mark
+   * sizing); callers must sample the `(0, 0, sourceCanvas.width, sourceCanvas.height)`
+   * sub-rect synchronously before the next `apply()` call.
    */
   apply(
     sourceCanvas: HTMLCanvasElement,
@@ -371,7 +451,7 @@ export class LayerFxProcessor {
       return null;
     }
     const gl = this.ensureContext();
-    if (!gl || !this.canvas || !this.sourceTex || !this.vao) return null;
+    if (!gl || !this.canvas || !this.vao) return null;
 
     const compiled: Array<{ entry: CompiledProgram; pass: FxPassInput }> = [];
     for (const pass of passes) {
@@ -382,14 +462,14 @@ export class LayerFxProcessor {
 
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
-    this.ensureSize(gl, w, h);
+    const slot = this.acquireSlot(gl, w, h, compiled.length > 1);
+    if (!slot) return null;
+    this.ensureCanvasCapacity(w, h);
 
-    // Upload Canvas2D scratch buffer as premultiplied RGBA with top-row at t=1.
+    // Zero-flip GPU-to-GPU upload into reusable immutable RGBA8 storage.
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.sourceTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
+    gl.bindTexture(gl.TEXTURE_2D, slot.sourceTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
 
     const { uvToStage, stageToUv } = computeStageUvMatrices(
       ctx.view,
@@ -400,22 +480,33 @@ export class LayerFxProcessor {
     );
 
     gl.bindVertexArray(this.vao);
-    gl.viewport(0, 0, w, h);
 
-    let inputTex: WebGLTexture | null = this.sourceTex;
+    let inputTex: WebGLTexture = slot.sourceTex;
 
     for (let i = 0; i < compiled.length; i++) {
       const { entry, pass } = compiled[i]!;
       const isLast = i === compiled.length - 1;
-      const targetFbo = isLast ? null : this.fbos[i % 2];
 
-      gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
+      if (isLast) {
+        const vy = this.canvasH - h;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, vy, w, h);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, vy, w, h);
+      } else {
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, slot.fbos![i % 2]);
+        gl.viewport(0, 0, w, h);
+      }
+
       gl.useProgram(entry.program);
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, inputTex);
 
       const u = entry.uniforms;
+      const flipLoc = u.get("u_flip_out");
+      if (flipLoc) gl.uniform1f(flipLoc, isLast ? -1.0 : 1.0);
       const texLoc = u.get("u_tex");
       if (texLoc) gl.uniform1i(texLoc, 0);
       const resLoc = u.get("u_resolution");
@@ -450,10 +541,11 @@ export class LayerFxProcessor {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (!isLast) {
-        inputTex = this.fboTex[i % 2];
+        inputTex = slot.fboTex![i % 2];
       }
     }
 
+    gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return this.canvas;

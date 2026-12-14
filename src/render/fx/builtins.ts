@@ -10,7 +10,7 @@
  *   - stageUV(uv) -> camera-invariant [0..1] stage coordinate
  *   - sampleStage(stUv) -> sample u_tex at a stage coordinate (transparent outside bounds)
  */
-import type { BuiltinShaderDef } from "./types";
+import type { BuiltinShaderDef, LayerFxEntry, LayerFxParamValue } from "./types";
 
 export const BUILTIN_SHADERS: readonly BuiltinShaderDef[] = [
   {
@@ -206,3 +206,118 @@ vec4 effect(vec2 uv) {
   vec3 tinted = mix(col.rgb, u_tint * col.a, u_amount);
   return vec4(tinted, col.a);
 }`;
+
+export interface FxWorldPadding {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  /** True when at least one enabled pass is a custom (non-built-in) shader. */
+  hasCustom: boolean;
+}
+
+function paramNum(v: LayerFxParamValue | undefined, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function paramVec2(v: LayerFxParamValue | undefined, fx: number, fy: number): [number, number] {
+  if (Array.isArray(v) && v.length >= 2) {
+    const x = Number.isFinite(v[0]) ? v[0]! : fx;
+    const y = Number.isFinite(v[1]) ? v[1]! : fy;
+    return [x, y];
+  }
+  return [fx, fy];
+}
+
+/**
+ * Conservative world-space padding needed around a layer's artwork bounds so
+ * stacked FX passes (blur, drop shadow, wiggle, ripple, etc.) never clip.
+ */
+export function computeFxWorldPadding(
+  fx: readonly LayerFxEntry[],
+  stageWidth: number,
+  stageHeight: number,
+): FxWorldPadding {
+  const sw = Math.max(1, stageWidth);
+  const sh = Math.max(1, stageHeight);
+  let left = 0;
+  let top = 0;
+  let right = 0;
+  let bottom = 0;
+  let hasCustom = false;
+
+  for (const entry of fx) {
+    if (!entry.enabled) continue;
+    const p = entry.params;
+    switch (entry.shaderId) {
+      case "opacity":
+      case "shine":
+        break;
+      case "blur": {
+        const r = Math.ceil(Math.max(0, paramNum(p.u_radius, 8))) + 2;
+        left += r;
+        top += r;
+        right += r;
+        bottom += r;
+        break;
+      }
+      case "wiggle": {
+        const amp = Math.max(0, paramNum(p.u_amplitude, 0.008));
+        const px = Math.ceil(1.5 * amp * sw) + 2;
+        const py = Math.ceil(1.5 * amp * sh) + 2;
+        left += px;
+        right += px;
+        top += py;
+        bottom += py;
+        break;
+      }
+      case "ripple": {
+        const amp = Math.max(0, paramNum(p.u_amplitude, 0.012));
+        const pad = Math.ceil(amp * Math.max(sw, sh)) + 2;
+        left += pad;
+        top += pad;
+        right += pad;
+        bottom += pad;
+        break;
+      }
+      case "shadow": {
+        const [ox, oy] = paramVec2(p.u_offset, 12, 12);
+        const blur = Math.ceil(Math.max(0, paramNum(p.u_blur, 6)));
+        left += Math.max(0, Math.ceil(-ox)) + blur + 2;
+        right += Math.max(0, Math.ceil(ox)) + blur + 2;
+        top += Math.max(0, Math.ceil(-oy)) + blur + 2;
+        bottom += Math.max(0, Math.ceil(oy)) + blur + 2;
+        break;
+      }
+      case "line-boil": {
+        const s = Math.max(0, paramNum(p.u_strength, 0.004));
+        const px = Math.ceil(s * sw) + 2;
+        const py = Math.ceil(s * sh) + 2;
+        left += px;
+        right += px;
+        top += py;
+        bottom += py;
+        break;
+      }
+      case "pixelate": {
+        const s = Math.ceil(Math.max(1, paramNum(p.u_pixel_size, 8))) + 2;
+        left += s;
+        top += s;
+        right += s;
+        bottom += s;
+        break;
+      }
+      default: {
+        hasCustom = true;
+        const pad = Math.ceil(Math.max(64, 0.08 * Math.max(sw, sh)));
+        left += pad;
+        top += pad;
+        right += pad;
+        bottom += pad;
+        break;
+      }
+    }
+  }
+
+  return { left, top, right, bottom, hasCustom };
+}

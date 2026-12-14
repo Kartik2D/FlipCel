@@ -32,12 +32,20 @@ export function cssToHex(css: string): string {
   return normalizeHex(s);
 }
 
+let nextPaletteVersion = 1;
+
 export class Palette {
   private colors: string[] = [];
   private index = new Map<string, number>();
+  private version = nextPaletteVersion++;
 
   constructor(colors: readonly string[] = []) {
     this.reset(colors);
+  }
+
+  /** Monotonic version incremented whenever the color table changes. */
+  getVersion(): number {
+    return this.version;
   }
 
   /** Replace the table (document load). Ids are positional. */
@@ -49,6 +57,7 @@ export class Palette {
       this.colors.push(hex);
       if (!this.index.has(hex)) this.index.set(hex, this.colors.length);
     }
+    this.version = nextPaletteVersion++;
   }
 
   /** Rename an entry in place (document-wide recolor). */
@@ -63,6 +72,7 @@ export class Palette {
     this.colors.forEach((c, k) => {
       if (!this.index.has(c)) this.index.set(c, k + 1);
     });
+    this.version = nextPaletteVersion++;
     void prev;
     return true;
   }
@@ -81,6 +91,7 @@ export class Palette {
     this.colors.push(hex);
     const id = this.colors.length;
     if (!this.index.has(hex)) this.index.set(hex, id);
+    this.version = nextPaletteVersion++;
     return id;
   }
 

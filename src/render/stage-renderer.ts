@@ -50,7 +50,8 @@ import { drawTransformChrome } from "./selection-chrome";
 import { scheduler, Surface } from "./frame-scheduler";
 import type { SelectionHandle } from "./selection-types";
 import { cloneFxEntry, type LayerFxEntry } from "./fx/types";
-import { LayerFxProcessor, type FxPassInput } from "./fx/fx-processor";
+import { computeFxWorldPadding } from "./fx/builtins";
+import { LayerFxProcessor, shaderTimeDependencies, type FxPassInput } from "./fx/fx-processor";
 
 export type { SelectionHandle, SelectionHandleId } from "./selection-types";
 
@@ -68,6 +69,22 @@ export interface Cell {
   instances: PlacedInstance[];
 }
 
+const FX_MAX_DIM = 2048;
+const FX_MAX_PIXELS = 2048 * 1536;
+const FX_SIZE_QUANTUM = 64;
+
+interface LayerFxCache {
+  key: string;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  rx: number;
+  ry: number;
+  worldW: number;
+  worldH: number;
+  pw: number;
+  ph: number;
+}
+
 interface StageLayer {
   id: string;
   name: string;
@@ -77,6 +94,8 @@ interface StageLayer {
   imageAsset: string | null;
   /** Per-layer shader FX stack. */
   fx: LayerFxEntry[];
+  /** Cached world-space shaded bitmap for active FX. */
+  fxCache: LayerFxCache | null;
   dirty: boolean;
 }
 
@@ -301,22 +320,37 @@ export class StageRenderer {
     if (frame === this.timelineFrame && nextTime === this.timelineTime) return;
     this.timelineFrame = frame;
     this.timelineTime = nextTime;
-    if (this.hasAnyActiveFx()) this.requestRender();
+    if (this.hasAnyTimeDependentFx()) this.requestRender();
   }
 
   setLayerFx(id: string, fx: readonly LayerFxEntry[]): void {
     const layer = this.layers.get(id);
     if (!layer) return;
     layer.fx = fx.map(cloneFxEntry);
+    if (!layer.fx.some((e) => e.enabled)) this.dropLayerFxCache(layer);
     this.requestRender();
   }
 
-  private hasAnyActiveFx(): boolean {
+  private hasAnyTimeDependentFx(): boolean {
     for (const id of this.order) {
       const layer = this.layers.get(id);
-      if (layer?.visible && layer.fx.some((e) => e.enabled)) return true;
+      if (!layer?.visible || layer.fx.length === 0) continue;
+      for (const entry of layer.fx) {
+        if (!entry.enabled) continue;
+        const code = this.shaderResolver(entry.shaderId);
+        if (!code) continue;
+        const deps = shaderTimeDependencies(code);
+        if (deps.usesTime || deps.usesFrame) return true;
+      }
     }
     return false;
+  }
+
+  private dropLayerFxCache(layer: StageLayer): void {
+    if (!layer.fxCache) return;
+    layer.fxCache.canvas.width = 0;
+    layer.fxCache.canvas.height = 0;
+    layer.fxCache = null;
   }
 
   setLayerElapsed(elapsed: Map<string, number>): void {
@@ -404,6 +438,7 @@ export class StageRenderer {
       cells: [this.newCell()],
       imageAsset: null,
       fx: [],
+      fxCache: null,
       dirty: false,
     });
     this.order.push(id);
@@ -424,6 +459,7 @@ export class StageRenderer {
       return false;
     });
     for (const c of layer.cells) this.freeCell(c);
+    this.dropLayerFxCache(layer);
     this.layers.delete(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.activeLayerId === id) this.activeLayerId = this.order[this.order.length - 1] ?? null;
@@ -1167,7 +1203,7 @@ export class StageRenderer {
     return acc;
   }
 
-  private partBounds(p: Pick<SelectionPart, "base" | "instances" | "xf">): Bounds | null {
+  private partBounds(p: Pick<SelectionPart, "base" | "instances" | "xf">, elapsed = 0): Bounds | null {
     let acc: Bounds | null = null;
     if (!p.base.isEmpty()) {
       if (this.isIdentity(p.xf)) acc = p.base.bounds();
@@ -1192,7 +1228,7 @@ export class StageRenderer {
       }
     }
     for (const inst of p.instances) {
-      acc = boundsUnion(acc, this.instanceBounds({ ...inst, matrix: mulAffine(p.xf, inst.matrix) }, 0));
+      acc = boundsUnion(acc, this.instanceBounds({ ...inst, matrix: mulAffine(p.xf, inst.matrix) }, 0, elapsed));
     }
     return acc;
   }
@@ -1483,27 +1519,27 @@ export class StageRenderer {
       if (!layer || !layer.visible) return;
       if (opts.layerIds && !opts.layerIds.has(id)) return;
       if (filledGhosts && index === Math.max(0, activeIndex)) this.drawGhosts(ctx, view, zoom);
-      const drawLayer = (target: CanvasRenderingContext2D) => {
+      const elapsed = this.getLayerElapsed(id);
+      const drawLayer = (target: CanvasRenderingContext2D, layerView: Affine, layerZoom: number) => {
         if (layer.imageAsset) {
-          this.drawImage(target, view, layer.imageAsset);
+          this.drawImage(target, layerView, layer.imageAsset);
           return;
         }
-        const elapsed = this.getLayerElapsed(id);
         for (const cell of layer.cells) {
-          target.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
-          this.drawArt(target, cell.art, zoom, 1);
-          for (const inst of cell.instances) this.drawInstance(target, inst, view, elapsed, 0, 1);
+          target.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
+          this.drawArt(target, cell.art, layerZoom, 1);
+          for (const inst of cell.instances) this.drawInstance(target, inst, layerView, elapsed, 0, 1);
         }
         // Lifted art stays in this layer's slot. The outline is chrome, above everything.
         for (const p of this.shownSelection()) {
           if (p.layerId !== id) continue;
-          const m = mulAffine(view, p.xf);
+          const m = mulAffine(layerView, p.xf);
           target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-          this.drawArt(target, p.base, zoom, 1);
+          this.drawArt(target, p.base, layerZoom, 1);
           for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1);
         }
       };
-      this.drawLayerWithFx(ctx, drawLayer, view, layer.fx, this.timelineTime, this.timelineFrame);
+      this.drawCachedLayerWithFx(ctx, layer, elapsed, drawLayer, view, zoom, this.timelineTime, this.timelineFrame);
     });
     if (filledGhosts && activeIndex < 0) this.drawGhosts(ctx, view, zoom);
 
@@ -1542,7 +1578,226 @@ export class StageRenderer {
     return this.fxScratchCtx;
   }
 
-  private drawLayerWithFx(
+  private getFxLayerBounds(layer: StageLayer, elapsed: number, stageW: number, stageH: number): Bounds | null {
+    if (layer.imageAsset) {
+      const img = this.imageResolver(layer.imageAsset);
+      if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+      const scale = Math.min(stageW / img.naturalWidth, stageH / img.naturalHeight);
+      const w = img.naturalWidth * scale;
+      const h = img.naturalHeight * scale;
+      return { x: (stageW - w) / 2, y: (stageH - h) / 2, width: w, height: h };
+    }
+    let acc: Bounds | null = null;
+    for (const cell of layer.cells) {
+      acc = boundsUnion(acc, cell.art.bounds());
+      for (const inst of cell.instances) {
+        acc = boundsUnion(acc, this.instanceBounds(inst, 0, elapsed));
+      }
+    }
+    for (const p of this.shownSelection()) {
+      if (p.layerId === layer.id) acc = boundsUnion(acc, this.partBounds(p, elapsed));
+    }
+    return acc;
+  }
+
+  private fxLodScale(deviceScale: number, needW: number, needH: number): number {
+    // Quantize to discrete LOD buckets so pan/rotate never miss and smooth zoom
+    // only re-rasterizes at major resolution steps.
+    let scale = deviceScale <= 0.65 ? 0.5 : deviceScale <= 1.25 ? 1 : deviceScale <= 2.3 ? 2 : 4;
+    const maxByDim = Math.min(FX_MAX_DIM / Math.max(1, needW), FX_MAX_DIM / Math.max(1, needH));
+    const maxByPixels = Math.sqrt(FX_MAX_PIXELS / Math.max(1, needW * needH));
+    const cap = Math.min(maxByDim, maxByPixels);
+    if (scale > cap) scale = cap;
+    return Math.max(1 / Math.max(needW, needH, 1), scale);
+  }
+
+  private buildLayerFxCacheKey(
+    layer: StageLayer,
+    elapsed: number,
+    passes: readonly FxPassInput[],
+    stageW: number,
+    stageH: number,
+    rx: number,
+    ry: number,
+    pw: number,
+    ph: number,
+    scale: number,
+    time: number,
+    frame: number,
+  ): string {
+    let usesTime = false;
+    let usesFrame = false;
+    let passKey = "";
+    for (const pass of passes) {
+      const deps = shaderTimeDependencies(pass.code);
+      if (deps.usesTime) usesTime = true;
+      if (deps.usesFrame) usesFrame = true;
+      passKey += `#${pass.code.length}:${pass.code}`;
+      const keys = Object.keys(pass.params).sort();
+      for (const k of keys) {
+        const v = pass.params[k];
+        passKey += `,${k}=${Array.isArray(v) ? v.join("/") : String(v)}`;
+      }
+    }
+
+    let contentKey = "";
+    if (layer.imageAsset) {
+      const img = this.imageResolver(layer.imageAsset);
+      contentKey = `img:${layer.imageAsset}:${img?.naturalWidth ?? 0}x${img?.naturalHeight ?? 0}`;
+    } else {
+      let hasInstances = false;
+      for (const cell of layer.cells) {
+        contentKey += `c:${cell.art.digest()}`;
+        for (const inst of cell.instances) {
+          hasInstances = true;
+          contentKey += `/${inst.symbol}:${inst.mode}:${inst.firstFrame}:${inst.matrix.join(",")}`;
+        }
+        contentKey += ";";
+      }
+      for (const p of this.shownSelection()) {
+        if (p.layerId !== layer.id) continue;
+        contentKey += `|s:${p.base.digest()}:${p.xf.join(",")}`;
+        for (const inst of p.instances) {
+          hasInstances = true;
+          contentKey += `/${inst.symbol}:${inst.mode}:${inst.firstFrame}:${inst.matrix.join(",")}`;
+        }
+      }
+      if (hasInstances) contentKey += `@e${elapsed}@se${this.symbolEpoch}`;
+    }
+
+    const timeKey = `${usesTime ? time : ""}|${usesFrame ? frame : ""}`;
+    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${contentKey}|${passKey}`;
+  }
+
+  private drawCachedLayerWithFx(
+    targetCtx: CanvasRenderingContext2D,
+    layer: StageLayer,
+    elapsed: number,
+    drawInto: (ctx: CanvasRenderingContext2D, layerView: Affine, layerZoom: number) => void,
+    view: Affine,
+    zoom: number,
+    time: number,
+    frame: number,
+  ): void {
+    const passes = this.resolveEnabledPasses(layer.fx);
+    if (passes.length === 0) {
+      this.dropLayerFxCache(layer);
+      drawInto(targetCtx, view, zoom);
+      return;
+    }
+
+    const stage = stageStore.get();
+    const rawBounds = this.getFxLayerBounds(layer, elapsed, stage.width, stage.height);
+    const pad = computeFxWorldPadding(layer.fx, stage.width, stage.height);
+
+    // Empty layer with built-in FX produces only transparent pixels.
+    if (!rawBounds && !pad.hasCustom) return;
+
+    const minMargin = 4;
+    let rect: Bounds | null = rawBounds
+      ? {
+          x: rawBounds.x - Math.max(minMargin, pad.left),
+          y: rawBounds.y - Math.max(minMargin, pad.top),
+          width: rawBounds.width + Math.max(minMargin, pad.left) + Math.max(minMargin, pad.right),
+          height: rawBounds.height + Math.max(minMargin, pad.top) + Math.max(minMargin, pad.bottom),
+        }
+      : null;
+
+    if (pad.hasCustom) {
+      rect = boundsUnion(rect, { x: 0, y: 0, width: stage.width, height: stage.height });
+    }
+    if (!rect) return;
+
+    const rx = Math.floor(rect.x);
+    const ry = Math.floor(rect.y);
+    const needW = Math.max(1, Math.ceil(rect.x + rect.width) - rx);
+    const needH = Math.max(1, Math.ceil(rect.y + rect.height) - ry);
+
+    const scale = this.fxLodScale(zoom, needW, needH);
+    const pw = Math.min(
+      FX_MAX_DIM,
+      Math.max(FX_SIZE_QUANTUM, Math.ceil((needW * scale) / FX_SIZE_QUANTUM) * FX_SIZE_QUANTUM),
+    );
+    const ph = Math.min(
+      FX_MAX_DIM,
+      Math.max(FX_SIZE_QUANTUM, Math.ceil((needH * scale) / FX_SIZE_QUANTUM) * FX_SIZE_QUANTUM),
+    );
+    const worldW = pw / scale;
+    const worldH = ph / scale;
+
+    const key = this.buildLayerFxCacheKey(
+      layer,
+      elapsed,
+      passes,
+      stage.width,
+      stage.height,
+      rx,
+      ry,
+      pw,
+      ph,
+      scale,
+      time,
+      frame,
+    );
+
+    let cache = layer.fxCache;
+    if (!cache || cache.key !== key) {
+      const scratchCtx = this.ensureFxScratch(pw, ph);
+      if (!scratchCtx || !this.fxScratch) {
+        drawInto(targetCtx, view, zoom);
+        return;
+      }
+      const localView: Affine = [scale, 0, 0, scale, -rx * scale, -ry * scale];
+      drawInto(scratchCtx, localView, scale);
+      scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+
+      const processed = this.fxProcessor.apply(this.fxScratch, passes, {
+        time,
+        frame,
+        view: localView,
+        stageWidth: stage.width,
+        stageHeight: stage.height,
+      });
+      const src = processed ?? this.fxScratch;
+
+      if (!cache) {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          targetCtx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
+          targetCtx.drawImage(src, 0, 0, pw, ph, rx, ry, worldW, worldH);
+          return;
+        }
+        cache = { key: "", canvas, ctx, rx, ry, worldW, worldH, pw, ph };
+        layer.fxCache = cache;
+      }
+
+      if (
+        cache.canvas.width < pw ||
+        cache.canvas.height < ph ||
+        cache.canvas.width > pw * 2 ||
+        cache.canvas.height > ph * 2
+      ) {
+        cache.canvas.width = pw;
+        cache.canvas.height = ph;
+      }
+      cache.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      cache.ctx.clearRect(0, 0, pw, ph);
+      cache.ctx.drawImage(src, 0, 0, pw, ph, 0, 0, pw, ph);
+      cache.key = key;
+      cache.rx = rx;
+      cache.ry = ry;
+      cache.worldW = worldW;
+      cache.worldH = worldH;
+      cache.pw = pw;
+      cache.ph = ph;
+    }
+
+    targetCtx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
+    targetCtx.drawImage(cache.canvas, 0, 0, cache.pw, cache.ph, cache.rx, cache.ry, cache.worldW, cache.worldH);
+  }
+
+  private drawUncachedWithFx(
     targetCtx: CanvasRenderingContext2D,
     drawInto: (ctx: CanvasRenderingContext2D) => void,
     view: Affine,
@@ -1573,7 +1828,7 @@ export class StageRenderer {
       stageHeight: stage.height,
     });
     targetCtx.setTransform(1, 0, 0, 1, 0, 0);
-    targetCtx.drawImage(processed ?? this.fxScratch, 0, 0);
+    targetCtx.drawImage(processed ?? this.fxScratch, 0, 0, w, h, 0, 0, w, h);
   }
 
   /** Draw a content string with an optional per-layer FX chain (offscreen export). */
@@ -1586,7 +1841,7 @@ export class StageRenderer {
     time: number,
     frame: number,
   ): void {
-    this.drawLayerWithFx(
+    this.drawUncachedWithFx(
       ctx,
       (target) => this.drawContent(target, json, view, elapsed, 0, 1),
       view,

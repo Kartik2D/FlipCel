@@ -4,8 +4,8 @@
  * Run with `npm run check:fx`.
  */
 import assert from "node:assert/strict";
-import { BUILTIN_SHADERS } from "./builtins";
-import { computeStageUvMatrices } from "./fx-processor";
+import { BUILTIN_SHADERS, computeFxWorldPadding } from "./builtins";
+import { computeStageUvMatrices, shaderTimeDependencies } from "./fx-processor";
 import { hexToRgb, parseShaderParams, resolveParams, rgbToHex } from "./params";
 import { parseSerializedDocument } from "../../document/persistence";
 import type { Affine } from "../../vector/kernel";
@@ -120,12 +120,69 @@ check("computeStageUvMatrices is exact inverse across pan, zoom, rotation, and D
     }
   }
 
-  // Identity export mapping: stage top-left (0,0) -> WebGL UV (0,1); bottom-right (1,1) -> (1,0).
+  // Identity export mapping (top-down UV): stage (0,0) -> UV (0,0); stage (1,1) -> UV (1,1).
   const id = computeStageUvMatrices([1, 0, 0, 1, 0, 0], 1280, 720, 1280, 720);
   const topLeft = applyMat3(id.stageToUv, 0, 0);
   const bottomRight = applyMat3(id.stageToUv, 1, 1);
-  assert.ok(Math.abs(topLeft[0] - 0) < 1e-6 && Math.abs(topLeft[1] - 1) < 1e-6);
-  assert.ok(Math.abs(bottomRight[0] - 1) < 1e-6 && Math.abs(bottomRight[1] - 0) < 1e-6);
+  assert.ok(Math.abs(topLeft[0] - 0) < 1e-6 && Math.abs(topLeft[1] - 0) < 1e-6);
+  assert.ok(Math.abs(bottomRight[0] - 1) < 1e-6 && Math.abs(bottomRight[1] - 1) < 1e-6);
+
+  // Tight-crop world-space mapping: rect at (320, 180) with scale=2, 256x192 px -> stage [0.25..0.35, 0.25..0.3833].
+  const scale = 2;
+  const rx = 320;
+  const ry = 180;
+  const pw = 256;
+  const ph = 192;
+  const crop = computeStageUvMatrices([scale, 0, 0, scale, -rx * scale, -ry * scale], pw, ph, 1280, 720);
+  const st0 = applyMat3(crop.uvToStage, 0, 0);
+  const st1 = applyMat3(crop.uvToStage, 1, 1);
+  assert.ok(Math.abs(st0[0] - rx / 1280) < 1e-6 && Math.abs(st0[1] - ry / 720) < 1e-6);
+  assert.ok(Math.abs(st1[0] - (rx + pw / scale) / 1280) < 1e-6);
+  assert.ok(Math.abs(st1[1] - (ry + ph / scale) / 720) < 1e-6);
+});
+
+check("computeFxWorldPadding computes directional built-in pads and flags custom shaders", () => {
+  const staticPad = computeFxWorldPadding(
+    [{ id: "1", shaderId: "opacity", enabled: true, params: { u_opacity: 0.5 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(staticPad, { left: 0, top: 0, right: 0, bottom: 0, hasCustom: false });
+
+  const shadowPad = computeFxWorldPadding(
+    [{ id: "2", shaderId: "shadow", enabled: true, params: { u_offset: [20, -10], u_blur: 6 } }],
+    1280,
+    720,
+  );
+  assert.equal(shadowPad.hasCustom, false);
+  assert.equal(shadowPad.left, 8);
+  assert.equal(shadowPad.right, 28);
+  assert.equal(shadowPad.top, 18);
+  assert.equal(shadowPad.bottom, 8);
+
+  const customPad = computeFxWorldPadding(
+    [{ id: "3", shaderId: "custom-1", enabled: true, params: {} }],
+    1280,
+    720,
+  );
+  assert.equal(customPad.hasCustom, true);
+  assert.ok(customPad.left >= 64 && customPad.right >= 64);
+});
+
+check("shaderTimeDependencies identifies static vs time/frame-driven shaders", () => {
+  const byId = new Map(BUILTIN_SHADERS.map((s) => [s.id, shaderTimeDependencies(s.code)]));
+  assert.deepEqual(byId.get("opacity"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("blur"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("shadow"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("pixelate"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("wiggle"), { usesTime: true, usesFrame: false });
+  assert.deepEqual(byId.get("ripple"), { usesTime: true, usesFrame: false });
+  assert.deepEqual(byId.get("shine"), { usesTime: true, usesFrame: false });
+  assert.deepEqual(byId.get("line-boil"), { usesTime: false, usesFrame: true });
+  assert.deepEqual(
+    shaderTimeDependencies("// u_time u_frame\n/* u_time */\nvec4 effect(vec2 uv){return texture(u_tex,uv);}"),
+    { usesTime: false, usesFrame: false },
+  );
 });
 
 check("parseSerializedDocument preserves fx + custom shaders and remains v4-compatible", () => {
