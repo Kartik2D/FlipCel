@@ -554,8 +554,6 @@ export const timelinePanelStyles = css`
     flex: 1 1 auto;
     min-width: 0;
     margin: 0 6px;
-    /* Never wider than the frames themselves (duration set inline). */
-    max-width: calc(var(--timeline-frames, 1) * var(--frame-cell-w, 15px));
     overflow: visible;
     /* Clip left/right so a scrolled-away playhead can't paint over the
        layer buttons, but expand top/bottom so the flag can overhang. Also
@@ -582,7 +580,6 @@ export const timelinePanelStyles = css`
     min-width: 0;
     height: 22px;
     margin: 0 6px;
-    max-width: calc(var(--timeline-frames, 1) * var(--frame-cell-w, 15px));
     border-radius: 6px;
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     touch-action: none;

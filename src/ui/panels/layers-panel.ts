@@ -115,7 +115,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   /** Full-width footer: frame view scale slider (left) + custom pan scrollbar aligned to scrubber bar (right). */
   protected override renderPanelFooterContent() {
-    const duration = this.timeline.value.duration;
     return html`
       <div class="frame-scale-control" data-interactive title="Frame view scale">
         <span class="frame-scale-icon" aria-hidden="true">
@@ -136,7 +135,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
       <div
         class="view-range-bar"
         data-interactive
-        style="--timeline-frames: ${duration}"
         title="Click track to jump view"
         @pointerdown=${this.onViewRangeBarDown}
       >
@@ -3141,7 +3139,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
                     <div
                       class="timeline-strip"
                       data-interactive
-                      style="--timeline-frames: ${t.duration}"
                       @pointerdown=${this.onScrubDown}
                       @pointermove=${this.onScrubMove}
                       @pointerup=${this.onScrubUp}
