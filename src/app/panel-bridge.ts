@@ -275,6 +275,12 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   topBarPanel.addEventListener("zoom-reset", () => deps.onDockZoomReset());
   topBarPanel.addEventListener("mode-cycle", () => deps.onModeCycle());
   topBarPanel.addEventListener("play-toggle", () => deps.onPlayToggle());
+  topBarPanel.addEventListener("duration-set", (e: Event) => {
+    deps.onDurationSet((e as CustomEvent<number>).detail);
+  });
+  topBarPanel.addEventListener("frame-rate-change", (e: Event) => {
+    deps.onFrameRateChange((e as CustomEvent<number>).detail);
+  });
   topBarPanel.addEventListener("undo", () => deps.onUndo());
   topBarPanel.addEventListener("redo", () => deps.onRedo());
   filePanel.addEventListener("stage-color-picker-open", (e: Event) => {
@@ -405,13 +411,6 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
     ).detail;
     deps.onTagResize(id, start, end);
   });
-  layersPanel.addEventListener("duration-set", (e: Event) => {
-    deps.onDurationSet((e as CustomEvent<number>).detail);
-  });
-  layersPanel.addEventListener("frame-rate-change", (e: Event) => {
-    deps.onFrameRateChange((e as CustomEvent<number>).detail);
-  });
-  layersPanel.addEventListener("play-toggle", () => deps.onPlayToggle());
 
   // Layers panel events
   layersPanel.addEventListener("layer-add", (e: Event) => {

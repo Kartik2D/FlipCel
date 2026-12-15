@@ -16,6 +16,7 @@ import { renderThemePreview } from "../theme-preview";
 
 @customElement("flipcel-universal-panel")
 export class FlipCelUniversalPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   @property({ type: Boolean }) historyWindowVisible = false;
   @property({ type: Boolean }) keyboardShortcutsVisible = false;
 

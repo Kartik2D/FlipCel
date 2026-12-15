@@ -33,6 +33,7 @@ import {
 } from "../../input/shortcuts";
 import { FloatingPanel } from "../primitives/floating-panel";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
+import { dockManager } from "../dock/dock-manager";
 import { getHelp, helpIdForTool } from "../help/catalog";
 
 // ============================================================
@@ -42,6 +43,7 @@ import { getHelp, helpIdForTool } from "../help/catalog";
 @customElement("flipcel-tool-settings-panel")
 export class FlipCelToolSettingsPanel extends FloatingPanel {
   @property({ type: Boolean, reflect: true }) override masonry = false;
+  override scrollableMinBounds = true;
   @state() private pixelResDraft: number | null = null;
   /** Which brush-size handle is being dragged, so it stays above the other. */
   @state() private brushSizeDrag: "min" | "max" | null = null;
@@ -196,6 +198,9 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
 
   /** Show beside an anchor (typically the tools rail). Not dock-toggled. */
   async showNear(anchor: HTMLElement) {
+    if (this.id && dockManager.revealIfDocked(this.id)) {
+      return;
+    }
     this.style.display = "";
     await this.updateComplete;
     await new Promise<void>((r) => requestAnimationFrame(() => r()));

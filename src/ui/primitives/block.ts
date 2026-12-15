@@ -253,7 +253,7 @@ export class Block extends LitElement {
   }
 
   private _getResizeCorner(e: PointerEvent): ResizeCorner {
-    if (!this.resizable) return null;
+    if (!this.resizable || this.hasAttribute("docked")) return null;
 
     // Only the dedicated handle elements count — geometric hit-testing used
     // to steal clicks from face content where the oversized zones overlap.
@@ -287,7 +287,7 @@ export class Block extends LitElement {
     }
 
     // Otherwise, handle drag
-    if (!this.draggable) return;
+    if (!this.draggable || this.hasAttribute("docked")) return;
     if (!this._isWhitespaceTarget(e)) return;
     this._startDrag(e);
   };
@@ -313,6 +313,11 @@ export class Block extends LitElement {
     options?: { grabOffsetX?: number; grabOffsetY?: number },
   ) {
     e.preventDefault();
+    const preDragRect =
+      options?.grabOffsetX != null && options?.grabOffsetY != null
+        ? null
+        : this.getBoundingClientRect();
+
     this._isDragging = true;
     this.setAttribute("dragging", "");
 
@@ -345,12 +350,15 @@ export class Block extends LitElement {
       this.style.right = "auto";
       this.style.bottom = "auto";
       this.onDragMove();
-    } else {
-      const rect = this.getBoundingClientRect();
+    } else if (preDragRect) {
       this._dragOffset = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
+        x: e.clientX - preDragRect.left,
+        y: e.clientY - preDragRect.top,
       };
+      this.style.left = `${preDragRect.left}px`;
+      this.style.top = `${preDragRect.top}px`;
+      this.style.right = "auto";
+      this.style.bottom = "auto";
     }
 
     window.addEventListener("pointermove", this._onDragMove);
@@ -432,8 +440,11 @@ export class Block extends LitElement {
     if (movedEnough) {
       this.onDragCommitted();
       // Dock-drop hidePanel() leaves display:none; don't park leftover coords
-      // on the dock (next click would open under the toggle).
-      if (this.style.display !== "none") this._applyPercentagePosition();
+      // on the dock (next click would open under the toggle). Also skip when
+      // the panel just docked into an edge dock or top bar.
+      if (this.style.display !== "none" && this.shouldApplyPercentagePositionAfterDrag()) {
+        this._applyPercentagePosition();
+      }
       this._cleanupDrag();
       return;
     }
@@ -629,6 +640,10 @@ export class Block extends LitElement {
     return false;
   }
 
+  protected shouldApplyPercentagePositionAfterDrag(): boolean {
+    return !this.hasAttribute("docked");
+  }
+
   protected onDragCommitted() {
     // Subclasses can react when a drag operation commits a new position.
   }
@@ -658,8 +673,11 @@ export class Block extends LitElement {
 
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
-    // Apply dimensions directly to host element style
-    if (changedProperties.has("blockWidth") || changedProperties.has("blockHeight")) {
+    // Apply dimensions directly to host element style (docked panels are sized by DockManager)
+    if (
+      !this.hasAttribute("docked") &&
+      (changedProperties.has("blockWidth") || changedProperties.has("blockHeight"))
+    ) {
       if (this.blockWidth !== null) {
         this.style.width = `${this.blockWidth}px`;
       } else {

@@ -4,6 +4,7 @@ import { historyStateStore } from "../../document/history";
 import { StoreController } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
+import { dockManager } from "../dock/dock-manager";
 
 /**
  * Undo history window — lists document snapshots and jumps to any entry.
@@ -11,6 +12,7 @@ import { raisePanelZIndex } from "../primitives/panel-anchor";
  */
 @customElement("flipcel-history-panel")
 export class FlipCelHistoryPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private history = new StoreController(this, historyStateStore);
 
   static styles = css`
@@ -125,6 +127,9 @@ export class FlipCelHistoryPanel extends FloatingPanel {
 
   /** Open as a pinned floating window near the settings panel when possible. */
   async show(anchor?: HTMLElement | null) {
+    if (this.id && dockManager.revealIfDocked(this.id)) {
+      return;
+    }
     this.pinned = true;
     this.style.display = "";
     raisePanelZIndex(this);

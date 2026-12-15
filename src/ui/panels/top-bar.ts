@@ -3,9 +3,11 @@ import { customElement, state } from "lit/decorators.js";
 import { getTool } from "../../tools/registry";
 import {
   colorStore,
+  realTimeLockStore,
   toolStore,
   StoreController,
 } from "../../state";
+import { timelineStore } from "../../document/document";
 import {
   editContextStore,
   type EditContextState,
@@ -13,6 +15,7 @@ import {
 import { FloatingPanel } from "../primitives/floating-panel";
 import { phosphorIcon, PANEL_ICON_MAP } from "../icons/phosphor";
 import { anchorPanelBelowTrigger, raisePanelZIndex } from "../primitives/panel-anchor";
+import { dockManager } from "../dock/dock-manager";
 import {
   animateCenteredScaleX,
   FLIPCEL_MOTION_OVERSHOOT_MS,
@@ -23,6 +26,9 @@ import {
   type PanelVisibility,
   type ToggleablePanel,
 } from "./dock-chrome";
+
+const LEFT_PANEL_IDS = ["file-panel", "universal-panel"] as const;
+const LEFT_PANEL_ID_SET = new Set<string>(LEFT_PANEL_IDS);
 
 // ============================================================
 // Top Bar — panel-icon dock
@@ -38,8 +44,11 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   private dockColor = new StoreController(this, colorStore);
   private tool = new StoreController(this, toolStore);
+  private timeline = new StoreController(this, timelineStore);
+  private realTimeLock = new StoreController(this, realTimeLockStore);
   @state() private editContext: EditContextState = { path: [], inPlace: false };
   private unsubEditContext: (() => void) | null = null;
+  private unsubDock: (() => void) | null = null;
   private readonly outsidePointerHandler = (e: PointerEvent) => this.closePanelsOnOutsideClick(e);
   private readonly panelVisibilityChangeHandler = (e: Event) =>
     this.onPanelVisibilityChange(
@@ -49,6 +58,34 @@ export class FlipCelTopBarPanel extends FloatingPanel {
   private dockResizeToken = 0;
   private knownTriggerIds = new Set<string>();
   private skipNextDockMotion = true;
+
+  /** Pull-out drag when Top Bar is docked solo (compact mode without dock header). */
+  private topBarPullGesture: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastEvent: PointerEvent;
+  } | null = null;
+
+  private readonly onTopBarPullMove = (e: PointerEvent) => {
+    const g = this.topBarPullGesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    g.lastEvent = e;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (dx * dx + dy * dy < 8 * 8) return;
+    const ev = g.lastEvent;
+    this.clearTopBarPullListeners();
+    this.topBarPullGesture = null;
+    dockManager.undockPanelToFloating("top-bar", ev);
+  };
+
+  private readonly onTopBarPullEnd = (e: PointerEvent) => {
+    const g = this.topBarPullGesture;
+    if (!g || e.pointerId !== g.pointerId) return;
+    this.clearTopBarPullListeners();
+    this.topBarPullGesture = null;
+  };
 
   /** In-flight dock-button drag that may spawn a floating panel on leave. */
   private dockBtnGesture: {
@@ -97,34 +134,124 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     return false;
   }
 
-  protected override playsShowAnimation(): boolean {
+  protected override canDockToWorkspace(): boolean {
+    return !this.docked;
+  }
+
+  protected override shouldApplyPercentagePositionAfterDrag(): boolean {
+    return !this.docked && !dockManager.isPanelDocked("top-bar");
+  }
+
+  protected override measureContentMinWidth(): number {
+    const face = this.renderRoot.querySelector<HTMLElement>(".face");
+    const cs = face ? getComputedStyle(face) : null;
+    const padX = cs
+      ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+      : 16;
+
+    if (!this.docked) {
+      const bar = this.renderRoot.querySelector<HTMLElement>(".bar");
+      const block = this.renderRoot.querySelector<HTMLElement>(".block");
+      if (bar) {
+        return Math.ceil(bar.scrollWidth + padX);
+      }
+      if (block) {
+        return Math.ceil(block.getBoundingClientRect().width);
+      }
+      return super.measureContentMinWidth();
+    }
+
+    const side = this.getAttribute("dock-side");
+    if (side === "left" || side === "right") {
+      const verticalEl = this.renderRoot.querySelector<HTMLElement>(".topbar-docked-vertical");
+      if (!verticalEl) return super.measureContentMinWidth();
+      const brandW =
+        verticalEl.querySelector<HTMLElement>(".topbar-brand")?.getBoundingClientRect().width ?? 54;
+      const btnW = 56;
+      return Math.ceil(Math.max(brandW + 16, btnW) + padX);
+    }
+
+    // Horizontal dock wraps below 720px, so min width is widest row/group + padding.
+    const leftEl = this.renderRoot.querySelector<HTMLElement>(".topbar-left");
+    const centerEl = this.renderRoot.querySelector<HTMLElement>(".topbar-playback");
+    const rightEl = this.renderRoot.querySelector<HTMLElement>(".dock-group-panels");
+    const leftW = leftEl?.scrollWidth ?? 0;
+    const centerW = centerEl?.scrollWidth ?? 0;
+    const rightW = rightEl?.scrollWidth ?? 0;
+    const needed = Math.max(leftW + rightW + 8, centerW) + padX;
+    return Math.ceil(Math.max(160, needed));
+  }
+
+  protected override _isWhitespaceTarget(e: PointerEvent): boolean {
+    if (this.docked) return false;
+    const path = e.composedPath();
+    for (const el of path) {
+      if (el === this) break;
+      if (!(el instanceof HTMLElement)) continue;
+      if (el.hasAttribute("data-interactive")) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag === "button" || tag === "input" || tag === "blocky-button") return false;
+      if (el.classList.contains("dock-btn")) return false;
+      if (
+        el.hasAttribute("data-drag-handle") ||
+        el.classList.contains("bar") ||
+        el.classList.contains("face") ||
+        el.classList.contains("block")
+      ) {
+        return true;
+      }
+    }
     return false;
+  }
+
+  protected override onDragCommitted() {
+    if (!this.docked) {
+      if (dockManager.commitDrop(this)) {
+        this.removeAttribute("has-float-pos");
+      } else {
+        this.setAttribute("has-float-pos", "");
+      }
+    }
   }
 
   static styles = css`
     ${FloatingPanel.styles}
 
     :host {
-      /* Below Safari iOS / iPadOS chrome; env() needs viewport-fit=cover. */
+      /* Floating mode defaults: centered near top until dragged */
       --panel-top: max(8px, calc(env(safe-area-inset-top, 0px) + 2px));
-      --panel-left: 0;
-      --panel-right: 0;
-      transform: none;
-      --panel-width: auto;
+      --panel-left: 50%;
+      --panel-right: auto;
+      transform: translateX(-50%);
+      --panel-width: fit-content;
       --panel-min-width: 0;
       --block-face-bg: var(--flipcel-topbar-surface, var(--flipcel-panel-surface, #ffffff));
       z-index: 1200;
-      width: 100%;
-      height: calc(
-        var(--flipcel-dock-row-h) + (2 * var(--flipcel-block-face-padding))
-      );
-      max-width: none;
+      width: fit-content;
+      height: auto;
+      max-width: calc(100vw - 16px);
       pointer-events: none;
-      /* Slightly lighter than the full floating-panels default on compact docks. */
       --flipcel-shadow-panel: var(--flipcel-dock-shadow);
-      /* Panel row; icon / control column width. */
-      --flipcel-dock-row-h: 40px;
       --flipcel-dock-control: 40px;
+      --flipcel-dock-row-h: 56px;
+    }
+
+    :host([dragging]),
+    :host([has-float-pos]) {
+      transform: none;
+    }
+
+    /* Docked in any edge dock (top, bottom, left, right): keeps sleek bar styling */
+    :host([docked]) {
+      position: fixed;
+      transform: none !important;
+      max-width: none;
+      max-height: none;
+      min-width: 0;
+      z-index: 900;
+      pointer-events: auto;
+      --flipcel-dock-control: 40px;
+      --flipcel-dock-row-h: 56px;
     }
 
     .block {
@@ -137,19 +264,360 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       pointer-events: auto;
     }
 
-    .dock-icons {
-      position: absolute;
-      left: 50%;
-      top: 0;
-      transform: translateX(-50%);
+    :host([docked]) .block {
+      width: 100%;
+      height: 100%;
+      flex: 1 1 auto;
+      overflow: hidden;
+      border-radius: calc(var(--block-radius) - var(--block-border-width, 0px));
+      box-shadow: none;
+      border: none;
+      background: transparent;
     }
 
-    /* Edit-in-place breadcrumb: Scene › Symbol — sits under the icon dock. */
+    :host([docked]) .face {
+      border-radius: calc(var(--block-radius) - var(--block-border-width, 0px));
+      padding: var(--flipcel-block-face-padding, 8px);
+      min-height: 0;
+      height: 100%;
+      overflow: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      container-type: inline-size;
+    }
+
+    :host([docked]) .bar {
+      width: 100%;
+      height: auto;
+      min-height: var(--flipcel-dock-row-h);
+      max-height: none;
+      margin: auto 0;
+      justify-content: center;
+    }
+
+    :host([docked]) .dock-group-panels {
+      flex: 0 1 auto;
+      flex-wrap: wrap;
+      justify-content: center;
+      height: auto;
+      min-height: var(--flipcel-dock-row-h, 40px);
+    }
+
+    :host([docked]) .dock-btn {
+      height: var(--flipcel-dock-control);
+    }
+
+    .topbar-docked-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      width: 100%;
+      gap: 8px;
+      min-height: var(--flipcel-dock-row-h);
+      box-sizing: border-box;
+    }
+
+    @container (max-width: 720px) {
+      .topbar-docked-grid {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px 8px;
+      }
+
+      .topbar-center {
+        order: 3;
+        flex: 1 1 100%;
+      }
+    }
+
+    .topbar-left {
+      justify-self: start;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+      min-width: 0;
+    }
+
+    .topbar-left-group,
+    .dock-group-panels,
+    .topbar-playback {
+      box-sizing: border-box;
+      border-radius: var(--flipcel-content-radius, 6px);
+      background: var(
+        --flipcel-panel-inset-bg,
+        color-mix(
+          in srgb,
+          var(--flipcel-panel-depth, #d4d4d4) 45%,
+          var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
+        )
+      );
+      color: var(--flipcel-text-secondary, #333333);
+    }
+
+    .topbar-left-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: auto;
+      min-height: var(--flipcel-dock-row-h, 56px);
+      padding: var(--flipcel-space-2, 8px);
+      flex: 0 0 auto;
+      min-width: 0;
+    }
+
+    .topbar-brand {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: var(--flipcel-text-primary, #f0f0f0);
+      white-space: nowrap;
+      user-select: none;
+      -webkit-user-select: none;
+      line-height: 1;
+      padding-right: 2px;
+      cursor: grab;
+    }
+
+    .topbar-brand:active {
+      cursor: grabbing;
+    }
+
+    .topbar-brand-vertical {
+      align-self: flex-start;
+      text-align: left;
+      padding: 2px;
+    }
+
+    .dock-group-left {
+      display: inline-flex;
+      flex: 0 0 auto;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .topbar-center {
+      justify-self: center;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+
+    .topbar-right {
+      justify-self: end;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      height: 100%;
+      min-width: 0;
+    }
+
+    .topbar-playback {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+      min-width: 0;
+      height: auto;
+      min-height: var(--flipcel-dock-row-h, 56px);
+      padding: var(--flipcel-space-2, 8px);
+    }
+
+    .playback-fps-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .fps-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--flipcel-text-muted, #8a8a8a);
+      font-size: var(--flipcel-block-font-size, 11px);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .frame-counter {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      font-variant-numeric: tabular-nums;
+      color: var(--flipcel-text-muted, #8a8a8a);
+      font-size: var(--flipcel-block-font-size, 11px);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .fps-field input,
+    .duration-input {
+      width: 38px;
+      box-sizing: border-box;
+      font: inherit;
+      padding: 4px 4px;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 6px);
+      background: var(--flipcel-panel-depth, #070707);
+      color: var(--flipcel-text-primary, #f0f0f0);
+      text-align: center;
+    }
+
+    .fps-field input:focus,
+    .duration-input:focus {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--panel-accent-muted, rgba(74, 111, 181, 0.35));
+    }
+
+    .pb-btn {
+      appearance: none;
+      min-width: 28px;
+      height: 24px;
+      padding: 0 7px;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 6px);
+      background: var(--flipcel-panel-depth, #070707);
+      color: var(--flipcel-panel-border, #8a8a8a);
+      font: inherit;
+      font-size: var(--flipcel-block-font-size, 11px);
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      -webkit-tap-highlight-color: transparent;
+      flex-shrink: 0;
+    }
+
+    .pb-btn:hover {
+      filter: brightness(0.95);
+    }
+
+    .pb-btn.on {
+      background: var(--flipcel-accent, #4a6fb5);
+      color: var(--flipcel-accent-contrast, #ffffff);
+    }
+
+    .topbar-docked-vertical {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      width: 100%;
+      gap: 8px;
+    }
+
+    .topbar-docked-vertical .topbar-left-group {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      width: 100%;
+      height: auto;
+      padding: var(--flipcel-space-2, 8px);
+      gap: 6px;
+    }
+
+    .topbar-docked-vertical .dock-group-left {
+      flex-wrap: wrap;
+      width: 100%;
+      justify-content: flex-start;
+    }
+
+    .topbar-docked-vertical .topbar-playback {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      width: 100%;
+      height: auto;
+      padding: var(--flipcel-space-2, 8px);
+      gap: 6px;
+    }
+
+    .topbar-docked-vertical .fps-field input,
+    .topbar-docked-vertical .duration-input {
+      width: 34px;
+    }
+
+    .topbar-docked-vertical .topbar-grip {
+      width: 100%;
+      height: auto;
+      padding: 4px 0;
+    }
+
+    .topbar-docked-vertical .topbar-drag-pill {
+      width: 22px;
+      height: 6px;
+    }
+
+    .dock-icons {
+      position: relative;
+    }
+
+    /* Edit-in-place breadcrumb: Scene › Symbol — sits under the top dock. */
     .context-crumbs {
       position: absolute;
       left: 50%;
-      top: calc(var(--flipcel-dock-row-h) + (2 * var(--flipcel-block-face-padding)) + 6px);
+      top: calc(100% + 6px);
       transform: translateX(-50%);
+    }
+
+    :host([docked]) .context-crumbs {
+      position: fixed;
+      left: 50%;
+      top: calc(var(--flipcel-dock-top, 8px) + 8px);
+      transform: translateX(-50%);
+      width: fit-content;
+      height: auto;
+      border-radius: var(--block-radius);
+      box-shadow: var(--flipcel-dock-shadow);
+      background: var(--block-face-bg);
+      pointer-events: auto;
+      z-index: 960;
+    }
+
+    :host([docked]) .context-crumbs .face {
+      border-radius: calc(var(--block-radius) - var(--block-border-width, 0px));
+      padding: var(--flipcel-block-face-padding, 8px);
+      min-height: 0;
+      height: auto;
+      overflow: visible;
+    }
+
+    .topbar-grip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      padding: 0 4px;
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      flex-shrink: 0;
+    }
+
+    .topbar-grip:active {
+      cursor: grabbing;
+    }
+
+    /* Matches FloatingPanel's .panel-drag-pill */
+    .topbar-drag-pill {
+      width: 6px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--block-border, var(--flipcel-panel-border, #8a8a8a));
+      opacity: 0.72;
+      pointer-events: none;
+      transition: opacity var(--flipcel-motion-quad-duration, 220ms)
+        var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1));
+    }
+
+    .topbar-grip:hover .topbar-drag-pill {
+      opacity: 1;
     }
 
     .context-crumbs .bar {
@@ -217,11 +685,11 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       display: flex;
       flex-direction: row;
       flex-wrap: nowrap;
-      align-items: stretch;
+      align-items: center;
       gap: var(--flipcel-space-2, 8px);
-      height: var(--flipcel-dock-row-h);
+      height: auto;
       min-height: var(--flipcel-dock-row-h);
-      max-height: var(--flipcel-dock-row-h);
+      max-height: none;
       box-sizing: border-box;
     }
 
@@ -237,6 +705,10 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     .dock-group-panels {
       /* Keep panel buttons at their intrinsic width (no crush / overlap). */
       flex: 0 0 auto;
+      height: auto;
+      min-height: var(--flipcel-dock-row-h, 56px);
+      padding: var(--flipcel-space-2, 8px);
+      align-items: center;
     }
 
     .dock-btn {
@@ -245,9 +717,9 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       border: none;
       border-radius: var(--flipcel-content-radius);
       box-sizing: border-box;
-      height: 100%;
-      min-height: 0;
-      align-self: stretch;
+      height: var(--flipcel-dock-control);
+      min-height: var(--flipcel-dock-control);
+      align-self: center;
       padding: 0 8px;
       display: inline-flex;
       align-items: center;
@@ -355,7 +827,19 @@ export class FlipCelTopBarPanel extends FloatingPanel {
   connectedCallback() {
     super.connectedCallback();
     this.pinned = true;
+    this.draggable = true;
     this.showPinnedClose = false;
+    this.docked = dockManager.isPanelDocked("top-bar");
+    this.unsubDock?.();
+    this.unsubDock = dockManager.subscribe(() => {
+      const nextDocked = dockManager.isPanelDocked("top-bar");
+      this.docked = nextDocked;
+      if (nextDocked) {
+        this.removeAttribute("has-float-pos");
+      }
+      this.syncVisibilityWithDock();
+      this.requestUpdate();
+    });
     this.initializePanelVisibility();
     this.unsubEditContext?.();
     try {
@@ -372,8 +856,12 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.unsubDock?.();
+    this.unsubDock = null;
     this.unsubEditContext?.();
     this.unsubEditContext = null;
+    this.clearTopBarPullListeners();
+    this.topBarPullGesture = null;
     this.clearDockBtnGestureListeners();
     this.dockBtnGesture = null;
     document.removeEventListener("pointerdown", this.outsidePointerHandler, true);
@@ -383,8 +871,32 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     );
   }
 
+  private clearTopBarPullListeners() {
+    window.removeEventListener("pointermove", this.onTopBarPullMove);
+    window.removeEventListener("pointerup", this.onTopBarPullEnd);
+    window.removeEventListener("pointercancel", this.onTopBarPullEnd);
+  }
+
+  private onTopBarDockedPullDown(e: PointerEvent) {
+    if (!this.docked || e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("button, input, [data-interactive]")) return;
+    e.preventDefault();
+    this.clearTopBarPullListeners();
+    this.topBarPullGesture = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastEvent: e,
+    };
+    window.addEventListener("pointermove", this.onTopBarPullMove);
+    window.addEventListener("pointerup", this.onTopBarPullEnd);
+    window.addEventListener("pointercancel", this.onTopBarPullEnd);
+  }
+
   firstUpdated(_changed: PropertyValues<this>) {
     super.firstUpdated(_changed);
+    dockManager.syncDom();
+    this.syncVisibilityWithDock();
     this.positionAllVisiblePanels();
     for (const panel of this.visiblePanelTriggers()) {
       this.knownTriggerIds.add(panel.id);
@@ -392,11 +904,31 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     this.skipNextDockMotion = false;
   }
 
-  /** Apply defaults: hide closed panels; float default-open ones at their CSS positions. */
+  private syncVisibilityWithDock() {
+    const dockedIds = dockManager.getTopBarDetachedIds();
+    let changed = false;
+    const next = this.panelVisibility.map((p) => {
+      if (dockedIds.has(p.id) && (!p.visible || !p.detached)) {
+        changed = true;
+        return { ...p, visible: true, detached: true };
+      }
+      return p;
+    });
+    if (changed) {
+      this.panelVisibility = next;
+    }
+  }
+
+  /** Apply defaults: hide closed panels; float/dock default-open ones. */
   private initializePanelVisibility() {
+    const dockedIds = dockManager.getTopBarDetachedIds();
     this.panelVisibility = this.panelVisibility.map((panel) => {
       const el = document.getElementById(panel.id) as ToggleablePanel | null;
       if (!el) return { ...panel, visible: false, detached: false };
+      if (dockedIds.has(panel.id)) {
+        el.pinned = true;
+        return { ...panel, visible: true, detached: true };
+      }
       if (panel.visible) {
         el.style.display = "";
         // Detached defaults are already floating — pinned so dock-hover / redock work immediately.
@@ -411,13 +943,24 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   /** Restore dock layout and panel positions/sizes. Keeps Settings open. */
   resetUi() {
+    this.removeAttribute("has-float-pos");
+    super.resetLayout();
+    this.pinned = true;
+
     for (const { id } of PANEL_VISIBILITY_DEFAULTS) {
       (document.getElementById(id) as ToggleablePanel | null)?.resetLayout();
     }
-    this.panelVisibility = PANEL_VISIBILITY_DEFAULTS.map((p) =>
-      p.id === "universal-panel" ? { ...p, visible: true, detached: true } : { ...p },
-    );
+    dockManager.resetLayout();
+    this.docked = dockManager.isPanelDocked("top-bar");
+
+    const dockedIds = dockManager.getTopBarDetachedIds();
+    this.panelVisibility = PANEL_VISIBILITY_DEFAULTS.map((p) => {
+      if (p.id === "universal-panel") return { ...p, visible: true, detached: true };
+      if (dockedIds.has(p.id)) return { ...p, visible: true, detached: true };
+      return { ...p };
+    });
     this.initializePanelVisibility();
+    dockManager.syncDom();
 
     for (const id of [
       "history-panel",
@@ -437,7 +980,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   /** Grow/shrink the icon dock from center with overshoot around a content change. */
   private async runDockResizeAnimation(mutate: () => void) {
-    if (this.skipNextDockMotion) {
+    if (this.skipNextDockMotion || this.docked) {
       mutate();
       return;
     }
@@ -451,7 +994,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     const el = this.iconsDockEl();
     if (!el) return;
     await animateCenteredScaleX(el, fromWidth, undefined, {
-      baseTransform: "translateX(-50%)",
+      baseTransform: "none",
       isCurrent: () => token === this.dockResizeToken,
     });
   }
@@ -754,6 +1297,61 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     );
   }
 
+  private renderPanelButton(
+    panel: PanelVisibility,
+    entering: Set<string>,
+    currentToolName: string,
+  ) {
+    const isTools = panel.id === "tools-panel";
+    const isColor = panel.id === "color-panel";
+    const className = [
+      "dock-btn",
+      isTools ? "dock-btn-flex" : "dock-btn-icon",
+      isColor ? "dock-btn-color" : "",
+      entering.has(panel.id) ? "dock-btn-enter" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const style = isColor ? `background:${this.dockColor.value}` : nothing;
+    const helpId =
+      panel.id === "file-panel"
+        ? "dock.file"
+        : panel.id === "universal-panel"
+          ? "dock.settings"
+          : panel.id === "layers-panel"
+            ? "dock.layers"
+            : panel.id === "wheel-panel"
+              ? "dock.wheel"
+              : panel.id === "view-panel"
+                ? "dock.view"
+                : panel.id === "assist-panel"
+                  ? "dock.assist"
+                  : panel.id === "library-panel"
+                    ? "dock.library"
+                    : panel.id === "tools-panel"
+                      ? "dock.tools"
+                      : panel.id === "color-panel"
+                        ? "dock.color"
+                        : nothing;
+    return html`
+      <button
+        type="button"
+        data-panel-trigger=${panel.id}
+        class=${className}
+        data-help=${helpId}
+        data-interactive
+        aria-label=${isTools ? currentToolName : panel.label}
+        aria-pressed=${panel.visible ? "true" : "false"}
+        style=${style}
+        @pointerdown=${(e: PointerEvent) => this.onDockBtnPointerDown(panel.id, e)}
+        @click=${(e: Event) =>
+          this.onDockBtnClick(panel.id, e.currentTarget as HTMLElement, e)}
+      >
+        ${this.renderPanelTriggerContent(panel.id)}
+      </button>
+    `;
+  }
+
   private renderPanelGroup(panelTriggers: PanelVisibility[]) {
     if (panelTriggers.length === 0) return nothing;
 
@@ -761,57 +1359,9 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     const entering = new Set(this.enteringPanelIds);
     return html`
       <div class="dock-group dock-group-panels">
-        ${panelTriggers.map((panel) => {
-          const isTools = panel.id === "tools-panel";
-          const isColor = panel.id === "color-panel";
-          const className = [
-            "dock-btn",
-            isTools ? "dock-btn-flex" : "dock-btn-icon",
-            isColor ? "dock-btn-color" : "",
-            entering.has(panel.id) ? "dock-btn-enter" : "",
-          ]
-            .filter(Boolean)
-            .join(" ");
-          const style = isColor ? `background:${this.dockColor.value}` : nothing;
-          const helpId =
-            panel.id === "file-panel"
-              ? "dock.file"
-              : panel.id === "universal-panel"
-              ? "dock.settings"
-              : panel.id === "layers-panel"
-                ? "dock.layers"
-                : panel.id === "wheel-panel"
-                  ? "dock.wheel"
-                  : panel.id === "view-panel"
-                    ? "dock.view"
-                    : panel.id === "assist-panel"
-                      ? "dock.assist"
-                      : panel.id === "library-panel"
-                        ? "dock.library"
-                      : panel.id === "tools-panel"
-                        ? "dock.tools"
-                        : panel.id === "color-panel"
-                          ? "dock.color"
-                          : nothing;
-          return html`
-            <button
-              type="button"
-              data-panel-trigger=${panel.id}
-              class=${className}
-              data-help=${helpId}
-              data-interactive
-              aria-label=${isTools ? currentToolName : panel.label}
-              aria-pressed=${panel.visible ? "true" : "false"}
-              style=${style}
-              @pointerdown=${(e: PointerEvent) =>
-                this.onDockBtnPointerDown(panel.id, e)}
-              @click=${(e: Event) =>
-                this.onDockBtnClick(panel.id, e.currentTarget as HTMLElement, e)}
-            >
-              ${this.renderPanelTriggerContent(panel.id)}
-            </button>
-          `;
-        })}
+        ${panelTriggers.map((panel) =>
+          this.renderPanelButton(panel, entering, currentToolName),
+        )}
       </div>
     `;
   }
@@ -874,19 +1424,165 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     `;
   }
 
+  private emit(name: string, detail?: unknown) {
+    this.dispatchEvent(
+      new CustomEvent(name, { detail, bubbles: true, composed: true }),
+    );
+  }
+
+  private renderPlaybackControls() {
+    void this.realTimeLock.value;
+    const t = this.timeline.value;
+    return html`
+      <div class="topbar-playback" data-interactive>
+        <span class="playback-fps-group">
+          <span class="fps-field">
+            fps
+            <input
+              type="number"
+              min="1"
+              max="60"
+              aria-label="Frame rate (fps)"
+              .value=${String(t.frameRate)}
+              @change=${(e: Event) => {
+                const value = Number((e.target as HTMLInputElement).value);
+                if (Number.isFinite(value)) this.emit("frame-rate-change", value);
+              }}
+            />
+          </span>
+          <button
+            type="button"
+            class="pb-btn pb-lt ${t.realTimeLock ? "on" : ""}"
+            data-help="playback.lock-time"
+            aria-label="Lock Time: keep the shot the same length when fps changes"
+            title="Lock Time"
+            @click=${() => realTimeLockStore.set(!realTimeLockStore.get())}
+          >LT</button>
+        </span>
+        <button
+          type="button"
+          class="pb-btn pb-play ${t.playing ? "on" : ""}"
+          aria-label=${t.playing ? "Stop playback" : "Play"}
+          title=${t.playing ? "Stop" : "Play"}
+          @click=${() => this.emit("play-toggle")}
+        >${t.playing ? html`&#9632;` : html`&#9654;`}</button>
+        <span class="frame-counter">
+          <span class="frame-counter-current">${t.currentFrame + 1}</span>/<input
+            class="duration-input"
+            type="number"
+            min="1"
+            max="9999"
+            aria-label="Total frames"
+            title="Total frames (shrinking deletes trailing keyframes)"
+            .value=${String(t.duration)}
+            @change=${(e: Event) => {
+              const value = Number((e.target as HTMLInputElement).value);
+              if (Number.isFinite(value)) this.emit("duration-set", value);
+            }}
+          />
+        </span>
+      </div>
+    `;
+  }
+
   render() {
     const panelTriggers = this.visiblePanelTriggers();
+    const leftTriggers = LEFT_PANEL_IDS.map((id) =>
+      panelTriggers.find((p) => p.id === id),
+    ).filter((p): p is PanelVisibility => p != null);
+    const centerTriggers = panelTriggers.filter((p) => !LEFT_PANEL_ID_SET.has(p.id));
+    const entering = new Set(this.enteringPanelIds);
+    const currentToolName = getTool(this.tool.value)?.name ?? "Tools";
+
+    const renderLeftGroup = (vertical = false, draggable = false) => html`
+      <div class="topbar-left-group">
+        <span
+          class="topbar-brand ${vertical ? "topbar-brand-vertical" : ""}"
+          ?data-drag-handle=${draggable}
+          title=${draggable ? "Drag to move or dock" : "Drag to undock or move"}
+        >FlipCel</span>
+        ${leftTriggers.length > 0
+          ? html`<div class="dock-group dock-group-left">
+              ${leftTriggers.map((panel) =>
+                this.renderPanelButton(panel, entering, currentToolName),
+              )}
+            </div>`
+          : nothing}
+      </div>
+    `;
+
+    if (this.docked) {
+      const side = this.getAttribute("dock-side") ?? "top";
+      const vertical = side === "left" || side === "right";
+      return html`
+        <div
+          class="block dock-icons"
+          @pointerdown=${(e: PointerEvent) => this.onTopBarDockedPullDown(e)}
+        >
+          <div class="face">
+            ${vertical
+              ? html`
+                  <div class="topbar-docked-vertical">
+                    <span class="topbar-grip" title="Drag to undock or move">
+                      <span class="topbar-drag-pill" aria-hidden="true"></span>
+                    </span>
+                    ${renderLeftGroup(true, false)}
+                    ${this.renderPlaybackControls()}
+                    ${centerTriggers.length > 0
+                      ? this.renderPanelGroup(centerTriggers)
+                      : nothing}
+                  </div>
+                `
+              : html`
+                  <div class="topbar-docked-grid">
+                    <div class="topbar-left">
+                      <span class="topbar-grip" title="Drag to undock or move">
+                        <span class="topbar-drag-pill" aria-hidden="true"></span>
+                      </span>
+                      ${renderLeftGroup(false, false)}
+                    </div>
+                    <div class="topbar-center">
+                      ${this.renderPlaybackControls()}
+                    </div>
+                    <div class="topbar-right">
+                      <div class="bar">
+                        ${centerTriggers.length > 0
+                          ? this.renderPanelGroup(centerTriggers)
+                          : nothing}
+                      </div>
+                    </div>
+                  </div>
+                `}
+          </div>
+        </div>
+        ${this.renderContextCrumbs()}
+      `;
+    }
+
     return html`
-      ${panelTriggers.length > 0
-        ? html`
-            <div class="block dock-icons">
-              <div class="face">
-                <div class="bar">${this.renderPanelGroup(panelTriggers)}</div>
-              </div>
-            </div>
-          `
-        : nothing}
+      <div class="block dock-icons">
+        <div class="face">
+          <div class="bar">
+            <span
+              class="topbar-grip"
+              data-drag-handle
+              title="Drag to move or dock"
+            >
+              <span class="topbar-drag-pill" aria-hidden="true"></span>
+            </span>
+            ${renderLeftGroup(false, true)}
+            ${this.renderPlaybackControls()}
+            ${centerTriggers.length > 0
+              ? this.renderPanelGroup(centerTriggers)
+              : nothing}
+          </div>
+        </div>
+      </div>
       ${this.renderContextCrumbs()}
     `;
   }
+}
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
 }

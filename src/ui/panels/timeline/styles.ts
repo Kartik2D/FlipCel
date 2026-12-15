@@ -5,26 +5,6 @@ export const timelinePanelStyles = css`
     --frame-cell-w: 20px;
   }
 
-  .playback-fps {
-    justify-self: start;
-  }
-
-  .playback-fps-group {
-    justify-self: start;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .playback-play {
-    justify-self: center;
-  }
-
-  .playback-frames {
-    justify-self: end;
-  }
-
   .timeline-actions {
     display: flex;
     flex-direction: row;
@@ -90,41 +70,6 @@ export const timelinePanelStyles = css`
     color: var(--flipcel-accent-contrast, #ffffff);
   }
 
-  .frame-counter {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    font-variant-numeric: tabular-nums;
-    color: var(--flipcel-text-muted, #666);
-    padding: 0 4px;
-    white-space: nowrap;
-  }
-
-  .fps-field {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--flipcel-text-muted, #666);
-  }
-
-  .duration-input,
-  .fps-field input {
-    width: 40px;
-    font: inherit;
-    padding: 3px 4px;
-    border: none;
-    border-radius: 6px;
-    background: var(--block-depth-color, var(--flipcel-panel-depth));
-    color: var(--block-border, var(--flipcel-panel-border));
-    text-align: center;
-  }
-
-  .duration-input:focus,
-  .fps-field input:focus {
-    outline: none;
-    box-shadow: 0 0 0 2px var(--panel-accent-muted, rgba(74, 111, 181, 0.35));
-  }
-
   /* Two real columns: a fixed name/controls column and a frames column
      that is the only horizontal scroller. Vertical scrolling happens in
      .layer-scroll and moves both columns together. Wheel + one-finger
@@ -174,10 +119,28 @@ export const timelinePanelStyles = css`
     flex-direction: column;
     width: var(--layers-side-width, 168px);
     flex: 0 0 auto;
+    padding: 6px 0;
+  }
+
+  /* Shared shaded inset group enclosing all layer frame tracks. */
+  .frames-group {
+    flex: 1 1 auto;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 6px;
+    border-radius: var(--flipcel-content-radius, 6px);
+    background: var(
+      --flipcel-panel-inset-bg,
+      color-mix(
+        in srgb,
+        var(--flipcel-panel-depth, #d4d4d4) 45%,
+        var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
+      )
+    );
   }
 
   .frames-viewport {
-    flex: 1 1 auto;
+    width: 100%;
     min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
@@ -267,13 +230,6 @@ export const timelinePanelStyles = css`
     cursor: grab;
   }
 
-  .strip-row.active .frame-cell {
-    background: var(
-      --flipcel-timeline-active-row-bg,
-      color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 22%, var(--flipcel-panel-surface))
-    );
-  }
-
   .frame-cell:hover {
     filter: brightness(0.92);
   }
@@ -295,6 +251,7 @@ export const timelinePanelStyles = css`
     transform: translateY(-50%);
     left: calc(var(--f) * var(--frame-cell-w, 15px) + 3px);
     width: calc(var(--len) * var(--frame-cell-w, 15px) - 6px);
+    min-width: 2px;
     height: 6px;
     border-radius: 999px;
     background: var(--block-border, #555555);
@@ -596,6 +553,7 @@ export const timelinePanelStyles = css`
     height: 22px;
     flex: 1 1 auto;
     min-width: 0;
+    margin: 0 6px;
     /* Never wider than the frames themselves (duration set inline). */
     max-width: calc(var(--timeline-frames, 1) * var(--frame-cell-w, 15px));
     overflow: visible;
@@ -615,6 +573,46 @@ export const timelinePanelStyles = css`
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     touch-action: none;
     cursor: pointer;
+  }
+
+  /* Custom grey-block horizontal scrollbar in panel footer (sized/aligned like .timeline-strip). */
+  .view-range-bar {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    margin: 0 6px;
+    max-width: calc(var(--timeline-frames, 1) * var(--frame-cell-w, 15px));
+    border-radius: 6px;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    touch-action: none;
+    cursor: pointer;
+    overflow: visible;
+  }
+
+  .view-range-thumb {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    left: 0;
+    width: 100%;
+    min-width: 24px;
+    border-radius: 6px;
+    background: var(--block-border, var(--flipcel-panel-border, #8a8a8a));
+    box-sizing: border-box;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .view-range-thumb:hover,
+  .view-range-thumb.dragging {
+    filter: brightness(1.08);
+  }
+
+  .view-range-thumb.dragging,
+  .view-range-thumb:active {
+    cursor: grabbing;
   }
 
   /* Tags paint above frame numbers (same strip; z-order, not a second row). */

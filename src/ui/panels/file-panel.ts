@@ -18,6 +18,7 @@ import { FloatingPanel } from "../primitives/floating-panel";
 
 @customElement("flipcel-file-panel")
 export class FlipCelFilePanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private documentName = new StoreController(this, documentNameStore);
   private stage = new StoreController(this, stageStore);
 

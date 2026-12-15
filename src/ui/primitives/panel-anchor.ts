@@ -2,6 +2,24 @@ export function anchorPanelBelowTrigger(panelEl: HTMLElement, triggerEl: HTMLEle
   const triggerRect = triggerEl.getBoundingClientRect();
   const gap = 10;
   const panelRect = panelEl.getBoundingClientRect();
+  const topBar = document.getElementById("top-bar");
+  const dockSide = topBar?.getAttribute("dock-side");
+
+  if (dockSide === "left" || dockSide === "right") {
+    let left =
+      dockSide === "left"
+        ? triggerRect.right + gap
+        : triggerRect.left - panelRect.width - gap;
+    left = Math.max(8, Math.min(left, window.innerWidth - panelRect.width - 8));
+    const idealTop = triggerRect.top + triggerRect.height / 2 - panelRect.height / 2;
+    const top = Math.max(8, Math.min(idealTop, window.innerHeight - panelRect.height - 8));
+    panelEl.style.left = `${Math.round(left)}px`;
+    panelEl.style.top = `${Math.round(top)}px`;
+    panelEl.style.right = "auto";
+    panelEl.style.bottom = "auto";
+    return;
+  }
+
   const idealLeft = triggerRect.left + triggerRect.width / 2 - panelRect.width / 2;
   const maxLeft = window.innerWidth - panelRect.width - 8;
   const clampedLeft = Math.max(8, Math.min(idealLeft, maxLeft));

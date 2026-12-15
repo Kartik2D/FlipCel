@@ -13,6 +13,7 @@ import { FloatingPanel } from "../primitives/floating-panel";
  */
 @customElement("flipcel-library-panel")
 export class FlipCelLibraryPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private library = new StoreController(this, symbolLibraryStore);
   private context = new StoreController(this, editContextStore);
 

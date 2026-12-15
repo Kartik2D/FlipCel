@@ -24,6 +24,7 @@ import { FloatingPanel } from "../primitives/floating-panel";
 
 @customElement("flipcel-assist-panel")
 export class FlipCelAssistPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private snap = new StoreController(this, snapStore);
   private symmetry = new StoreController(this, symmetryStore);
   private quickShapeEnabled = new StoreController(this, quickShapeEnabledStore);

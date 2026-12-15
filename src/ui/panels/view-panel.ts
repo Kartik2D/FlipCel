@@ -12,6 +12,7 @@ import { FloatingPanel } from "../primitives/floating-panel";
 
 @customElement("flipcel-view-panel")
 export class FlipCelViewPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private viewOverlay = new StoreController(this, viewOverlayStore);
   private onionSkin = new StoreController(this, onionSkinStore);
   private brushSizeIndicator = new StoreController(this, brushSizeIndicatorStore);

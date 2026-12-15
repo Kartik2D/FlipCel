@@ -18,6 +18,7 @@ import {
 } from "../../input/shortcuts";
 import { FloatingPanel } from "../primitives/floating-panel";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
+import { dockManager } from "../dock/dock-manager";
 
 const MODIFIER_OPTIONS: readonly ModifierId[] = ["shift", "alt", "ctrl", "meta"];
 
@@ -27,6 +28,7 @@ const MODIFIER_OPTIONS: readonly ModifierId[] = ["shift", "alt", "ctrl", "meta"]
  */
 @customElement("flipcel-keyboard-shortcuts-panel")
 export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
+  override scrollableMinBounds = true;
   private shortcuts = new StoreController(this, shortcutsStore);
 
   @state() private capturingId: ShortcutActionId | null = null;
@@ -181,6 +183,9 @@ export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
   }
 
   async show(anchor?: HTMLElement | null) {
+    if (this.id && dockManager.revealIfDocked(this.id)) {
+      return;
+    }
     this.pinned = true;
     this.style.display = "";
     raisePanelZIndex(this);

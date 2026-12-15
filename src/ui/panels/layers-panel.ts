@@ -9,7 +9,6 @@ import {
   StoreController,
   isLayerEffectivelyVisible,
   autoHoldStore,
-  realTimeLockStore,
   editContextStore,
   type LayerKind,
 } from "../../state";
@@ -42,9 +41,14 @@ import {
 // Layers Panel
 // ============================================================
 
+const DEFAULT_FRAME_CELL_W = 20;
+const MIN_FRAME_CELL_W = 6;
+const MAX_FRAME_CELL_W = 48;
+
 @customElement("flipcel-layers-panel")
 export class FlipCelLayersPanel extends FloatingPanel {
   @property({ type: Boolean, reflect: true }) override masonry = false;
+  override scrollableMinBounds = true;
 
   private layers = new StoreController(this, layerStore);
   private timeline = new StoreController(this, timelineStore);
@@ -93,28 +97,55 @@ export class FlipCelLayersPanel extends FloatingPanel {
   } | null = null;
   /** Swallows the row click that fires right after a completed drag. */
   private suppressRowClick = false;
+  /** Variable frame column width (`--frame-cell-w`), controlled by the footer scale slider. */
+  @state() private frameCellW = DEFAULT_FRAME_CELL_W;
+  private viewRangeDrag: {
+    pointerId: number;
+    startX: number;
+    barWidth: number;
+    startFrac: number;
+    startTotalW: number;
+    spanFrac: number;
+  } | null = null;
+  private framesResizeObserver: ResizeObserver | null = null;
 
   protected override usesFaceScrollbar(): boolean {
     return false;
   }
 
-  protected override showsMiniToggle(): boolean {
-    return true;
-  }
-
-  /** Frames h-scrollbar lives in the panel footer (aligned with the frames column). */
+  /** Full-width footer: frame view scale slider (left) + custom pan scrollbar aligned to scrubber bar (right). */
   protected override renderPanelFooterContent() {
     const duration = this.timeline.value.duration;
     return html`
-      <div class="timeline-scroll-gutter" aria-hidden="true"></div>
-      <flipcel-scrollbar
-        class="frames-scrollbar"
-        orientation="horizontal"
-        for=".frames-viewport"
-        persistent
-        .gutter=${false}
+      <div class="frame-scale-control" data-interactive title="Frame view scale">
+        <span class="frame-scale-icon" aria-hidden="true">
+          ${phosphorIcon("arrows-left-right", 14)}
+        </span>
+        <input
+          type="range"
+          class="frame-scale-slider"
+          aria-label="Frame view scale"
+          min=${String(MIN_FRAME_CELL_W)}
+          max=${String(MAX_FRAME_CELL_W)}
+          step="0.5"
+          .value=${String(this.frameCellW)}
+          @pointerdown=${(e: Event) => e.stopPropagation()}
+          @input=${this.onFrameScaleInput}
+        />
+      </div>
+      <div
+        class="view-range-bar"
+        data-interactive
         style="--timeline-frames: ${duration}"
-      ></flipcel-scrollbar>
+        title="Click track to jump view"
+        @pointerdown=${this.onViewRangeBarDown}
+      >
+        <div
+          class="view-range-thumb"
+          title="Drag to pan timeline view"
+          @pointerdown=${this.onViewRangeThumbDown}
+        ></div>
+      </div>
     `;
   }
 
@@ -131,86 +162,104 @@ export class FlipCelLayersPanel extends FloatingPanel {
       --layers-side-width: 272px;
     }
 
-    /* Footer hosts the frames scrollbar — stretch full width, match face inset.
-       Extra bottom padding so the track isn't cramped against the panel edge. */
+    /* Full-width footer: frame scale slider on left, scrubber-aligned scrollbar on right. */
     .panel-footer {
       height: auto;
-      min-height: calc(var(--scrollbar-size, 8px) + 14px);
+      min-height: 36px;
       max-height: none;
-      padding-top: 2px;
+      padding-top: 4px;
       padding-bottom: 10px;
       padding-left: var(--flipcel-block-face-padding, 8px);
       padding-right: var(--flipcel-block-face-padding, 8px);
-      align-items: flex-start;
+      align-items: center;
     }
 
     .panel-footer-content {
       flex: 1 1 auto;
       max-width: none;
       justify-content: flex-start;
+      align-items: center;
       gap: 4px;
       width: 100%;
+      pointer-events: none;
     }
 
-    .panel-footer .timeline-scroll-gutter {
+    .panel-footer .view-range-bar {
+      pointer-events: auto;
+    }
+
+    .frame-scale-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       flex: 0 0 auto;
-      width: var(--layers-side-width, 272px);
+      width: var(--layers-side-width, 168px);
+      min-width: 0;
+      box-sizing: border-box;
+      pointer-events: auto;
+      color: var(--flipcel-text-muted, #9a9a9a);
     }
 
-    .panel-footer .frames-scrollbar {
+    .frame-scale-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      opacity: 0.78;
+    }
+
+    .frame-scale-slider {
       flex: 1 1 auto;
       min-width: 0;
-      max-width: calc(var(--timeline-frames, 1) * var(--frame-cell-w, 20px));
-      height: var(--scrollbar-size, 8px);
+      width: 100%;
+      height: 18px;
+      margin: 0;
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      cursor: pointer;
     }
 
-    .panel-footer .frames-scrollbar::part(track),
-    .panel-footer .frames-scrollbar::part(thumb) {
-      border-radius: 6px;
+    .frame-scale-slider:focus {
+      outline: none;
     }
 
-    /* Mini: hug play/K/B/C. Same strip/playhead as big mode; the form gap
-       above the row is what lets the flag overhang (playback section in big). */
-    :host([mini]) {
-      --frame-cell-w: 16px;
-      --layers-side-width: 96px;
+    .frame-scale-slider::-webkit-slider-runnable-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--block-depth-color, var(--flipcel-panel-depth, rgba(120, 120, 120, 0.28)));
     }
 
-    :host([mini]) .timeline-actions {
-      justify-content: flex-start;
-      width: max-content;
-      gap: 2px;
+    .frame-scale-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px;
+      height: 14px;
+      margin-top: -4px;
+      border-radius: 50%;
+      background: var(--panel-accent, #4a6fb5);
+      border: none;
     }
 
-    :host([mini]) .timeline-actions .tl-btn {
-      min-width: 22px;
-      padding: 0 3px;
+    .frame-scale-slider:hover::-webkit-slider-thumb {
+      background: var(--panel-accent-hover, #3d5e9a);
     }
 
-    :host([mini]) .timeline-row {
-      margin-top: var(--flipcel-space-2, 8px);
+    .frame-scale-slider::-moz-range-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--block-depth-color, var(--flipcel-panel-depth, rgba(120, 120, 120, 0.28)));
     }
 
-    /* Mini: the side column hugs the play/K/B/C cluster, so give the frames
-       column the same wider gap big mode has between buttons and frames —
-       that's what leaves room for the playhead flag at frame 0. */
-    :host([mini]) .timeline-row,
-    :host([mini]) .layers-body,
-    :host([mini]) .panel-footer-content {
-      gap: var(--flipcel-space-2, 8px);
+    .frame-scale-slider::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--panel-accent, #4a6fb5);
+      border: none;
     }
 
-    :host([mini]) .side-column {
-      overflow: hidden;
-      min-width: 0;
-    }
-
-    :host([mini]) .mini-layer-name {
-      height: var(--layers-row-size);
-      min-height: var(--layers-row-size);
-      padding: 0 6px;
-      background: var(--flipcel-accent, var(--panel-accent, #b5a04a));
-      color: var(--flipcel-accent-contrast, #ffffff);
+    .frame-scale-slider:hover::-moz-range-thumb {
+      background: var(--panel-accent-hover, #3d5e9a);
     }
 
     .block {
@@ -229,14 +278,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
       flex: 1 1 auto;
       height: auto;
       min-height: 0;
-    }
-
-    .layers-header {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr;
-      align-items: center;
-      width: 100%;
-      min-width: 0;
     }
 
     .header-group {
@@ -1222,7 +1263,21 @@ export class FlipCelLayersPanel extends FloatingPanel {
   }
 
   protected firstUpdated() {
+    this.style.setProperty("--frame-cell-w", `${this.frameCellW}px`);
     this.bindLayersTouchListeners();
+    this.setupFramesResizeObserver();
+    this.syncTimelineStrip();
+  }
+
+  private setupFramesResizeObserver() {
+    this.framesResizeObserver?.disconnect();
+    this.framesResizeObserver = new ResizeObserver(() => {
+      this.syncTimelineStrip();
+    });
+    const vp = this.framesViewportEl();
+    const bar = this.renderRoot.querySelector<HTMLElement>(".view-range-bar");
+    if (vp) this.framesResizeObserver.observe(vp);
+    if (bar) this.framesResizeObserver.observe(bar);
   }
 
   updated(changedProperties: Map<string, unknown>) {
@@ -1244,9 +1299,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     // Duration and frame changes move the strip's ruler/flag; scrolling is
     // handled by the viewport's @scroll listener.
     this.syncTimelineStrip();
-    this.syncMiniSideWidth();
 
-    // Re-bind if the wrap was recreated (e.g. mini ↔ full).
+    // Re-bind touch listeners if the wrap was recreated.
     this.bindLayersTouchListeners();
 
     void this.updateComplete.then(() => this.syncFrameActionsAnchor());
@@ -1550,23 +1604,155 @@ export class FlipCelLayersPanel extends FloatingPanel {
         (this.timeline.value.currentFrame + 0.5) * this.frameCellWidth() - scrollLeft;
       flag.style.left = `${x}px`;
     }
+    this.syncViewRangeChrome();
   };
 
-  /** Mini: name column + footer gutter match the play/K/B/C cluster. */
-  private syncMiniSideWidth() {
-    if (!this.mini) {
-      this.style.removeProperty("--layers-side-width");
-      return;
+  /** Updates the grey view/scale range thumb to reflect current scroll and `--frame-cell-w`. */
+  private syncViewRangeChrome() {
+    const vp = this.framesViewportEl();
+    const bar = this.renderRoot.querySelector<HTMLElement>(".view-range-bar");
+    const thumb = this.renderRoot.querySelector<HTMLElement>(".view-range-thumb");
+    if (!vp || !bar || !thumb) return;
+
+    const duration = Math.max(1, this.timeline.value.duration);
+    const cellW = this.frameCellWidth();
+    const totalW = Math.max(1, duration * cellW);
+    const vpW = Math.max(1, vp.clientWidth);
+    const spanFrac = Math.min(1, vpW / totalW);
+    const maxScroll = Math.max(0, totalW - vpW);
+    const startFrac = maxScroll > 0 ? Math.min(1 - spanFrac, vp.scrollLeft / totalW) : 0;
+
+    const barW = Math.max(1, bar.clientWidth);
+    const minThumbPx = Math.min(barW, 24);
+    const thumbPx = Math.max(minThumbPx, Math.min(barW, spanFrac * barW));
+    const maxLeftPx = Math.max(0, barW - thumbPx);
+    const leftPx =
+      spanFrac >= 1 || maxScroll <= 0
+        ? 0
+        : (startFrac / Math.max(1e-6, 1 - spanFrac)) * maxLeftPx;
+
+    thumb.style.left = `${leftPx}px`;
+    thumb.style.width = `${thumbPx}px`;
+  }
+
+  private setFrameCellWidth(nextW: number) {
+    const clamped = Math.max(
+      MIN_FRAME_CELL_W,
+      Math.min(MAX_FRAME_CELL_W, Math.round(nextW * 10) / 10),
+    );
+    if (clamped === this.frameCellW) return;
+    this.frameCellW = clamped;
+    this.style.setProperty("--frame-cell-w", `${clamped}px`);
+    this.syncPlayheadChrome(this.chromePlayheadFrame, this.timeline.value.currentFrame);
+  }
+
+  private onViewRangeBarDown = (e: PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if ((e.target as HTMLElement | null)?.closest(".view-range-thumb")) return;
+    const vp = this.framesViewportEl();
+    const bar = e.currentTarget as HTMLElement;
+    if (!vp) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    const barRect = bar.getBoundingClientRect();
+    const duration = Math.max(1, this.timeline.value.duration);
+    const cellW = this.frameCellWidth();
+    const totalW = Math.max(1, duration * cellW);
+    const vpW = Math.max(1, vp.clientWidth);
+    const spanFrac = Math.min(1, vpW / totalW);
+    const clickFrac = (e.clientX - barRect.left) / Math.max(1, barRect.width);
+    const nextStart = Math.max(0, Math.min(1 - spanFrac, clickFrac - spanFrac / 2));
+    vp.scrollLeft = nextStart * totalW;
+    this.syncTimelineStrip();
+  };
+
+  private onFrameScaleInput = (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const nextW = parseFloat(input.value);
+    if (!Number.isFinite(nextW)) return;
+    const vp = this.framesViewportEl();
+    const prevW = this.frameCellW;
+    const wasAtStart = !vp || vp.scrollLeft <= 1;
+    const centerFrame =
+      vp && prevW > 0 ? (vp.scrollLeft + vp.clientWidth / 2) / prevW : 0;
+
+    this.setFrameCellWidth(nextW);
+
+    if (vp) {
+      vp.scrollLeft = wasAtStart
+        ? 0
+        : Math.max(0, centerFrame * this.frameCellW - vp.clientWidth / 2);
     }
-    const actions = this.renderRoot.querySelector<HTMLElement>(".timeline-actions");
-    if (!actions) return;
-    const w = Math.ceil(actions.getBoundingClientRect().width);
-    if (w > 0) this.style.setProperty("--layers-side-width", `${w}px`);
+    this.syncTimelineStrip();
+  };
+
+  private onViewRangeThumbDown = (e: PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const vp = this.framesViewportEl();
+    const bar = this.renderRoot.querySelector<HTMLElement>(".view-range-bar");
+    const thumb = this.renderRoot.querySelector<HTMLElement>(".view-range-thumb");
+    if (!vp || !bar || !thumb) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    this.clearViewRangeDrag();
+
+    const barRect = bar.getBoundingClientRect();
+    const duration = Math.max(1, this.timeline.value.duration);
+    const startTotalW = Math.max(1, duration * this.frameCellWidth());
+    const startVpW = Math.max(1, vp.clientWidth);
+    const spanFrac = Math.min(1, startVpW / startTotalW);
+    const maxScroll = Math.max(0, startTotalW - startVpW);
+    const startFrac = maxScroll > 0 ? Math.min(1 - spanFrac, vp.scrollLeft / startTotalW) : 0;
+
+    this.viewRangeDrag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      barWidth: Math.max(1, barRect.width),
+      startFrac,
+      startTotalW,
+      spanFrac,
+    };
+    thumb.classList.add("dragging");
+    window.addEventListener("pointermove", this.onViewRangeMove);
+    window.addEventListener("pointerup", this.onViewRangeUp);
+    window.addEventListener("pointercancel", this.onViewRangeUp);
+  };
+
+  private readonly onViewRangeMove = (e: PointerEvent) => {
+    const d = this.viewRangeDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    const vp = this.framesViewportEl();
+    if (!vp) return;
+
+    e.preventDefault();
+    const dFrac = (e.clientX - d.startX) / d.barWidth;
+    const maxStart = Math.max(0, 1 - d.spanFrac);
+    const nextStart = Math.max(0, Math.min(maxStart, d.startFrac + dFrac));
+    vp.scrollLeft = nextStart * d.startTotalW;
+    this.syncTimelineStrip();
+  };
+
+  private readonly onViewRangeUp = (e: PointerEvent) => {
+    const d = this.viewRangeDrag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    this.clearViewRangeDrag();
+  };
+
+  private clearViewRangeDrag() {
+    this.viewRangeDrag = null;
+    this.renderRoot.querySelector<HTMLElement>(".view-range-thumb")?.classList.remove("dragging");
+    window.removeEventListener("pointermove", this.onViewRangeMove);
+    window.removeEventListener("pointerup", this.onViewRangeUp);
+    window.removeEventListener("pointercancel", this.onViewRangeUp);
   }
 
   /** Whether a ruler cell shows its frame number without being current. */
   private rulerShowsNumber(frame: number): boolean {
-    return frame === 0 || (frame + 1) % 5 === 0;
+    const cellW = this.frameCellW;
+    const step = cellW < 9 ? 20 : cellW < 14 ? 10 : 5;
+    return frame === 0 || (frame + 1) % step === 0;
   }
 
   /**
@@ -1690,7 +1876,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private frameCellWidth(): number {
     const raw = getComputedStyle(this).getPropertyValue("--frame-cell-w");
     const parsed = Number.parseFloat(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 15;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : this.frameCellW;
   }
 
   private frameFromPointer(e: PointerEvent): number {
@@ -2447,7 +2633,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
   }
 
   private growAfterAddLayer() {
-    if (this.mini) return;
     const current = this.blockHeight ?? this.getBoundingClientRect().height;
     this.blockHeight = current + this.rowPitch();
     this.fitToViewport();
@@ -2518,6 +2703,9 @@ export class FlipCelLayersPanel extends FloatingPanel {
   }
 
   disconnectedCallback() {
+    this.framesResizeObserver?.disconnect();
+    this.framesResizeObserver = null;
+    this.clearViewRangeDrag();
     this.clearTagResizeListeners();
     this.clearCellLongPress();
     this.unbindLayersTouchListeners();
@@ -2923,65 +3111,13 @@ export class FlipCelLayersPanel extends FloatingPanel {
     `;
   }
 
-  private renderPlaybackActions() {
-    const t = this.timeline.value;
-    return html`
-      <span class="playback-fps-group">
-        <span class="fps-field playback-fps">
-          fps
-          <input
-            type="number"
-            min="1"
-            max="60"
-            .value=${String(t.frameRate)}
-            @change=${(e: Event) => {
-              const value = Number((e.target as HTMLInputElement).value);
-              if (Number.isFinite(value)) this.emit("frame-rate-change", value);
-            }}
-          />
-        </span>
-        <button
-          type="button"
-          class="tl-btn playback-lt ${t.realTimeLock ? "on" : ""}"
-          data-help="playback.lock-time"
-          aria-label="Lock Time: keep the shot the same length when fps changes"
-          @click=${() => realTimeLockStore.set(!realTimeLockStore.get())}
-        >LT</button>
-      </span>
-      <button
-        type="button"
-        class="tl-btn playback-play ${t.playing ? "on" : ""}"
-        title=${t.playing ? "Stop" : "Play"}
-        @click=${() => this.emit("play-toggle")}
-      >${t.playing ? html`&#9632;` : html`&#9654;`}</button>
-      <span class="frame-counter playback-frames">
-        <span class="frame-counter-current">${t.currentFrame + 1}</span>/<input
-          class="duration-input"
-          type="number"
-          min="1"
-          max="9999"
-          title="Total frames (shrinking deletes trailing keyframes)"
-          .value=${String(t.duration)}
-          @change=${(e: Event) => {
-            const value = Number((e.target as HTMLInputElement).value);
-            if (Number.isFinite(value)) this.emit("duration-set", value);
-          }}
-        />
-      </span>
-    `;
-  }
-
   render() {
     const { layers, activeLayerId, soloLayerId } = this.layers.value;
     const t = this.timeline.value;
     // Regular layers only, top layer first; the Stage layer stays in the
     // document as the fixed background but has no row in the panel.
     const displayLayers = layers.filter((l) => l.kind !== "stage").reverse();
-    const stripLayers = this.mini
-      ? displayLayers.filter((l) => l.id === activeLayerId)
-      : displayLayers;
-    const activeLayer =
-      displayLayers.find((l) => l.id === activeLayerId) ?? displayLayers[0];
+    const stripLayers = displayLayers;
     const nonStageCount = displayLayers.length;
     const frames = Array.from({ length: t.duration }, (_, i) => i);
     const keyframesByTrack = new Map(
@@ -2995,36 +3131,13 @@ export class FlipCelLayersPanel extends FloatingPanel {
         <div class="panel-body">
           <div class="face">
             <div class="panel-form">
-            ${this.mini
-              ? nothing
-              : html`
-                  <flipcel-panel-section data-interactive>
-                    <div class="layers-header">
-                      ${this.renderPlaybackActions()}
-                    </div>
-                  </flipcel-panel-section>
-                `}
             <div class="timeline-row">
-              ${this.mini
-                ? html`
-                    <div class="header-group timeline-actions">
-                      <button
-                        type="button"
-                        class="tl-btn playback-play ${t.playing ? "on" : ""}"
-                        title=${t.playing ? "Stop" : "Play"}
-                        @click=${() => this.emit("play-toggle")}
-                      >${t.playing ? html`&#9632;` : html`&#9654;`}</button>
-                      ${this.renderKeyframeEditButtons()}
-                    </div>
-                  `
-                : html`
-                    <div class="header-group timeline-actions">
-                      <div class="timeline-layer-actions">
-                        ${this.renderLayerActionButtons(activeLayerId, nonStageCount)}
-                      </div>
-                      ${this.renderKeyframeActions()}
-                    </div>
-                  `}
+              <div class="header-group timeline-actions">
+                <div class="timeline-layer-actions">
+                  ${this.renderLayerActionButtons(activeLayerId, nonStageCount)}
+                </div>
+                ${this.renderKeyframeActions()}
+              </div>
                     <div
                       class="timeline-strip"
                       data-interactive
@@ -3090,15 +3203,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
             <div class="layer-scroll-wrap" @wheel=${this.onLayersWheel}>
               <div class="layer-scroll" @scroll=${this.onLayerScroll}>
               <div class="layers-body">
-                ${this.mini
-                  ? html`
-                      <div class="side-column">
-                        <div class="layer-name-cell mini-layer-name">
-                          <span class="layer-name">${activeLayer?.name ?? ""}</span>
-                        </div>
-                      </div>
-                    `
-                  : html`
                 <div class="side-column">
                   <div class="layer-list">
                     ${repeat(
@@ -3269,7 +3373,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                     )}
                   </div>
                 </div>
-                  `}
+                <div class="frames-group">
                 <div class="frames-viewport" @scroll=${this.onFramesViewportScroll}>
                   <div
                     class="frames-content"
@@ -3289,7 +3393,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
                         activeLayerId,
                         soloLayerId,
                         layers,
-                        this.mini,
                         this.audioDrag,
                         this.assetStatus.value,
                       ],
@@ -3319,18 +3422,15 @@ export class FlipCelLayersPanel extends FloatingPanel {
                     <div class="playhead"></div>
                   </div>
                 </div>
+                </div>
               </div>
               </div>
-              ${this.mini
-                ? nothing
-                : html`
-                    <flipcel-scrollbar
-                      class="layers-vscroll"
-                      orientation="vertical"
-                      for=".layer-scroll"
-                      data-interactive
-                    ></flipcel-scrollbar>
-                  `}
+              <flipcel-scrollbar
+                class="layers-vscroll"
+                orientation="vertical"
+                for=".layer-scroll"
+                data-interactive
+              ></flipcel-scrollbar>
             </div>
           </div>
         </div>

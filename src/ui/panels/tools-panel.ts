@@ -33,21 +33,12 @@ export class FlipCelToolsPanel extends FloatingPanel {
   private holdOpened = false;
   private suppressNextClick = false;
 
-  /** Panel tool order; pan is dock-only and omitted here. */
-  private static readonly TOOLS: ToolId[] = [
-    "select",
-    "direct-select",
-    "create-points",
-    "artistic-text",
-    "magic-move",
-    "magic-morph",
-    "brush",
-    "lasso",
-    "shape",
-    "offset",
-    "fill",
-    "magnet",
-    "eyedropper",
+  /** Panel tool order grouped by function; pan is dock-only and omitted here. */
+  private static readonly TOOL_GROUPS: ToolId[][] = [
+    ["select", "direct-select"],
+    ["brush", "lasso", "shape", "create-points", "artistic-text"],
+    ["offset", "magnet", "magic-move", "magic-morph"],
+    ["fill", "eyedropper"],
   ];
 
   connectedCallback() {
@@ -69,7 +60,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 112px;
+      --panel-width: 116px;
       --panel-min-width: 96px;
       --tools-header-h: 28px;
     }
@@ -114,21 +105,47 @@ export class FlipCelToolsPanel extends FloatingPanel {
     }
 
     .tools-rail {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: var(--flipcel-space-2, 8px);
       width: 100%;
       min-width: 0;
+      container-type: inline-size;
     }
 
-    .tools-rail .grid {
+    .tool-group {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: var(--flipcel-space-1, 4px);
-      width: 100%;
+      grid-template-columns: repeat(2, 38px);
+      gap: 6px;
+      width: fit-content;
+      max-width: 100%;
       min-width: 0;
+      box-sizing: border-box;
+      padding: var(--flipcel-space-2, 8px);
+      border-radius: var(--flipcel-content-radius, 6px);
+      background: var(
+        --flipcel-panel-inset-bg,
+        color-mix(
+          in srgb,
+          var(--flipcel-panel-depth, #d4d4d4) 45%,
+          var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
+        )
+      );
+    }
+
+    @container (max-width: 97px) {
+      .tool-group {
+        grid-template-columns: 38px;
+      }
     }
 
     .tools-rail blocky-button {
       display: block;
       width: 100%;
+      max-width: 38px;
+      max-height: 38px;
+      justify-self: center;
       aspect-ratio: 1;
       box-sizing: border-box;
       /* Flush icons — no face inset. */
@@ -176,6 +193,46 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
     .mode-dot.mode-neutral {
       background: var(--flipcel-neutral, #6b7280);
+    }
+
+    :host([docked]) {
+      --panel-min-width: 0;
+    }
+
+    :host([docked]) .tools-header {
+      display: none;
+    }
+
+    :host([docked]) .panel-body > .face {
+      border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
+        calc(var(--block-radius) - var(--block-border-width, 0px));
+      overflow-y: auto;
+    }
+
+    :host([docked]) .tool-group {
+      justify-content: center;
+    }
+
+    :host([docked][dock-side="top"]) .tools-rail,
+    :host([docked][dock-side="bottom"]) .tools-rail {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+    }
+
+    :host([docked][dock-side="top"]) .tool-group,
+    :host([docked][dock-side="bottom"]) .tool-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      width: auto;
+      justify-content: center;
+    }
+
+    :host([docked][dock-side="top"]) .tools-rail blocky-button,
+    :host([docked][dock-side="bottom"]) .tools-rail blocky-button {
+      width: 38px;
+      height: 38px;
     }
   `;
 
@@ -336,9 +393,13 @@ export class FlipCelToolsPanel extends FloatingPanel {
   render() {
     return this.renderToolsBlock(html`
       <div class="tools-rail" data-interactive>
-        <div class="grid">
-          ${FlipCelToolsPanel.TOOLS.map((toolId) => this.renderToolButton(toolId))}
-        </div>
+        ${FlipCelToolsPanel.TOOL_GROUPS.map(
+          (group) => html`
+            <div class="tool-group">
+              ${group.map((toolId) => this.renderToolButton(toolId))}
+            </div>
+          `,
+        )}
       </div>
     `);
   }

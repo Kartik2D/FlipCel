@@ -650,7 +650,9 @@
             <canvas id="ui-canvas"></canvas>
             <canvas id="chrome-canvas"></canvas>
         </div>
-        <!-- Floating UI Panels (draggable + resizable, positions in %) -->
+        <!-- Adobe-style Dock Workspace & Floating UI Panels -->
+        <flipcel-dock-workspace id="dock-workspace"></flipcel-dock-workspace>
+        <flipcel-dock-overlay id="dock-overlay"></flipcel-dock-overlay>
         <flipcel-color-panel id="color-panel" draggable resizable style="--panel-top: 2%; --panel-right: 1%; display: none;"></flipcel-color-panel>
         <flipcel-color-popup id="color-popup" style="display: none;"></flipcel-color-popup>
         <flipcel-top-bar-panel id="top-bar"></flipcel-top-bar-panel>
@@ -666,7 +668,7 @@
         <flipcel-library-panel id="library-panel" draggable resizable style="--panel-top: 24%; --panel-right: 1%; display: none;"></flipcel-library-panel>
         <flipcel-layers-panel id="layers-panel" draggable resizable style="--panel-bottom: 2%; --panel-left: 1%; display: none;"></flipcel-layers-panel>
         <flipcel-layer-fx-panel id="layer-fx-panel" draggable resizable style="display: none;"></flipcel-layer-fx-panel>
-        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(75% - 120px); --panel-left: 1%;"></flipcel-wheel-panel>
+        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(75% - 120px); --panel-left: calc(var(--flipcel-dock-left, 0px) + 12px);"></flipcel-wheel-panel>
         <flipcel-functions-panel id="functions-panel"></flipcel-functions-panel>
         <flipcel-magic-move-popup id="magic-move-popup"></flipcel-magic-move-popup>
         <flipcel-magic-morph-popup id="magic-morph-popup"></flipcel-magic-morph-popup>

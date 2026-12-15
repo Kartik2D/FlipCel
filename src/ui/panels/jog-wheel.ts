@@ -76,6 +76,14 @@ export class FlipCelWheelPanel extends FloatingPanel {
     return false;
   }
 
+  protected override getResizeMinWidth(): number {
+    return this.docked ? super.getResizeMinWidth() : 240;
+  }
+
+  protected override getResizeMinHeight(width: number): number {
+    return this.docked ? super.getResizeMinHeight(width) : 240;
+  }
+
   protected override _isWhitespaceTarget(e: PointerEvent): boolean {
     const path = e.composedPath();
     for (const el of path) {
@@ -87,9 +95,11 @@ export class FlipCelWheelPanel extends FloatingPanel {
   }
 
   updated(changedProperties: Map<string, unknown>) {
-    // Keep the wheel a fixed circle — never adopt resize dimensions.
-    if (this.blockWidth !== null) this.blockWidth = null;
-    if (this.blockHeight !== null) this.blockHeight = null;
+    // Keep the wheel a fixed circle when floating — docked wheel fills its slot.
+    if (!this.docked) {
+      if (this.blockWidth !== null) this.blockWidth = null;
+      if (this.blockHeight !== null) this.blockHeight = null;
+    }
     this.syncWheelFrictionMotion();
     super.updated(changedProperties);
   }
@@ -141,6 +151,27 @@ export class FlipCelWheelPanel extends FloatingPanel {
       align-items: center;
       justify-content: center;
       overflow: visible;
+    }
+
+    :host([docked]) {
+      height: auto;
+      min-height: 0;
+      max-height: none;
+    }
+
+    :host([docked]) .block {
+      border-radius: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    :host([docked]) .face {
+      border-radius: 0;
+      width: 100%;
+      height: 100%;
+      padding: 8px;
+      overflow: auto;
     }
 
     .wheel-wrap {

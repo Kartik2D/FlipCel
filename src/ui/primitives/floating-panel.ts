@@ -1,6 +1,8 @@
-import { html, css, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { html, css, nothing, type TemplateResult } from "lit";
 import { property } from "lit/decorators.js";
 import { Block } from "./block";
+import { dockManager } from "../dock/dock-manager";
+import { isDockablePanelId } from "../dock/types";
 import {
   FLIPCEL_MOTION_OVERSHOOT_MS,
   FLIPCEL_PANEL_SHOW_KEYFRAMES,
@@ -10,28 +12,22 @@ import {
 // Floating Panel Base Class
 // ============================================================
 
-type PanelModeSize = { width: number; height: number };
-
 export class FloatingPanel extends Block {
   @property({ type: Boolean, reflect: true }) pinned = false;
+  @property({ type: Boolean, reflect: true }) docked = false;
   /** When true, the header always shows a close (X) control. */
   @property({ type: Boolean }) showPinnedClose = true;
-  /**
-   * Compact “mini window” mode — panels hide secondary chrome while keeping
-   * their core content. Opt in per panel via `showsMiniToggle()`.
-   */
-  @property({ type: Boolean, reflect: true }) mini = false;
-
-  /** Last resized size for full vs mini — restored when toggling modes. */
-  private modeSizes: { full: PanelModeSize | null; mini: PanelModeSize | null } = {
-    full: null,
-    mini: null,
-  };
   /**
    * Arrange `flipcel-panel-section` groups in a responsive masonry (multi-column)
    * layout when the panel is wide enough. Layers/tools opt out.
    */
   @property({ type: Boolean, reflect: true }) masonry = true;
+  /**
+   * When true, min width and height use scrollable fallback bounds instead of
+   * clamping to rendered content (enable per panel for scrollable lists/forms).
+   */
+  @property({ type: Boolean, reflect: true, attribute: "scrollable-min-bounds" })
+  scrollableMinBounds = false;
 
   static styles = css`
     ${Block.styles}
@@ -295,12 +291,6 @@ export class FloatingPanel extends Block {
         calc(var(--block-radius) - var(--block-border-width, 2px)) 0 0;
     }
 
-    .panel-header.has-mini.has-close {
-      --panel-header-end-min: calc(
-        (2 * var(--panel-header-control-size)) + var(--panel-header-control-gap)
-      );
-    }
-
     .panel-header-slot {
       display: flex;
       align-items: center;
@@ -334,8 +324,7 @@ export class FloatingPanel extends Block {
       flex-shrink: 0;
     }
 
-    .panel-header.has-close .panel-title,
-    .panel-header.has-mini .panel-title {
+    .panel-header.has-close .panel-title {
       max-width: 100%;
       padding-right: 0;
     }
@@ -360,8 +349,7 @@ export class FloatingPanel extends Block {
       pointer-events: auto;
     }
 
-    .panel-header-close,
-    .panel-header-mini {
+    .panel-header-close {
       width: var(--panel-header-control-size, 18px);
       height: var(--panel-header-control-size, 18px);
       box-sizing: border-box;
@@ -387,28 +375,12 @@ export class FloatingPanel extends Block {
       background: currentColor;
     }
 
-    .panel-header-mini::after {
-      content: "";
-      width: 8px;
-      height: 6px;
-      border-radius: 1px;
-      background: currentColor;
-    }
-
-    .panel-header-close:hover,
-    .panel-header-mini:hover {
+    .panel-header-close:hover {
       filter: brightness(0.96);
     }
 
-    .panel-header-close:focus,
-    .panel-header-mini:focus {
+    .panel-header-close:focus {
       outline: none;
-    }
-
-    .panel-header-mini[aria-pressed="true"] {
-      background: var(--flipcel-accent, #4a6fb5);
-      color: var(--flipcel-accent-contrast, #ffffff);
-      filter: none;
     }
 
     .grid {
@@ -644,6 +616,48 @@ export class FloatingPanel extends Block {
       font-style: italic;
       margin: 0;
     }
+
+    /* Docked mode — panel sits inside .dock-group-shell with FlipCel rounded bottom */
+    :host([docked]) {
+      max-width: none;
+      max-height: none;
+      min-width: 0;
+      --panel-min-width: 0;
+      z-index: 900;
+    }
+
+    :host([docked][dock-entering]) .block {
+      transition: none;
+      animation: flipcel-panel-show calc(var(--flipcel-motion-overshoot-duration, 420ms) * 0.7)
+        var(--flipcel-motion-overshoot-easing, cubic-bezier(0.22, 1.7, 0.36, 1)) both;
+    }
+
+    :host([docked]) .block {
+      border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
+        calc(var(--block-radius) - var(--block-border-width, 0px));
+      box-shadow: none;
+      border: none;
+      background: transparent;
+    }
+
+    :host([docked]) .panel-header {
+      display: none;
+    }
+
+    :host([docked]) .panel-body > .face {
+      border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
+        calc(var(--block-radius) - var(--block-border-width, 0px));
+    }
+
+    :host([docked]) .panel-footer {
+      border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
+        calc(var(--block-radius) - var(--block-border-width, 0px));
+    }
+
+    :host([docked]) .resize-left,
+    :host([docked]) .resize-right {
+      display: none;
+    }
   `;
 
   connectedCallback() {
@@ -667,6 +681,10 @@ export class FloatingPanel extends Block {
 
   protected onDragCommitted() {
     if (!this.pinned) {
+      if (this.canDockToWorkspace() && dockManager.commitDrop(this)) {
+        this.pinned = true;
+        return;
+      }
       // Pulling away from the dock — hide the dock toggle until closed or re-docked.
       // Don't replay the show animation: the panel is already visible.
       this.pinned = true;
@@ -674,22 +692,42 @@ export class FloatingPanel extends Block {
       return;
     }
 
-    // Drop on dock = same as the header X (every panel, including the wheel).
-    if (this.isOverTopDock()) {
+    // Drop on top-bar icon pill = minimize back into the top bar.
+    if (this.canPreviewDockHover() && this.isOverTopDock()) {
       this.hidePanel();
+      return;
+    }
+
+    if (this.canDockToWorkspace()) {
+      dockManager.commitDrop(this);
     }
   }
 
   protected override onDragMove() {
-    if (!this.canPreviewDockHover()) {
-      this.clearDockHover();
+    if (this.canPreviewDockHover() && this.isOverTopDock()) {
+      this.setDockHover(true);
+      dockManager.endDragPreview();
       return;
     }
-    this.setDockHover(this.isOverTopDock());
+    this.setDockHover(false);
+
+    if (this.canDockToWorkspace() && this.id) {
+      dockManager.updateDragPreview(this.id, this.dragClient.x, this.dragClient.y);
+    }
   }
 
   protected override onDragEnded() {
     this.clearDockHover();
+    dockManager.endDragPreview();
+  }
+
+  /** Whether this panel can dock into Adobe edge docks / tab groups. */
+  protected canDockToWorkspace(): boolean {
+    return (
+      !this.hasAttribute("data-popup") &&
+      this.id !== "startup-panel" &&
+      (isDockablePanelId(this.id) || this.id === "top-bar")
+    );
   }
 
   /** Floating (pinned) non-popup panels preview a shrink when dragged over the dock. */
@@ -720,31 +758,39 @@ export class FloatingPanel extends Block {
     );
   }
 
-  /** Hit-test the drag pointer against the top dock bounds for re-dock drops. */
+  /** Hit-test the drag pointer against the top dock icon strip for re-dock/minimize drops. */
   protected isOverTopDock(): boolean {
     const dock = document.querySelector<HTMLElement>("flipcel-top-bar-panel");
     if (!dock || dock.style.display === "none") return false;
 
     const pad = 8;
     const { x, y } = this.dragClient;
-    const blocks = dock.shadowRoot?.querySelectorAll(".block");
-    const rects =
-      blocks && blocks.length > 0
-        ? [...blocks].map((el) => el.getBoundingClientRect())
-        : [dock.getBoundingClientRect()];
-    return rects.some(
-      (r) =>
+    const targets = dock.hasAttribute("docked")
+      ? [...(dock.shadowRoot?.querySelectorAll<HTMLElement>(".dock-group-panels, .topbar-left-group") ?? [])]
+      : [...(dock.shadowRoot?.querySelectorAll<HTMLElement>(".dock-icons") ?? [])];
+    if (targets.length === 0 && dock.hasAttribute("docked")) {
+      const fallback = dock.shadowRoot?.querySelector<HTMLElement>(".dock-icons");
+      if (fallback) targets.push(fallback);
+    }
+    return targets.some((target) => {
+      const r = target.getBoundingClientRect();
+      return (
+        r.width >= 1 &&
+        r.height >= 1 &&
         x >= r.left - pad &&
         x <= r.right + pad &&
         y >= r.top - pad &&
-        y <= r.bottom + pad,
-    );
+        y <= r.bottom + pad
+      );
+    });
   }
 
-  /** Clear drag/resize/mini chrome so HTML `--panel-*` anchors apply again. */
+  /** Clear drag/resize chrome so HTML `--panel-*` anchors apply again. */
   resetLayout() {
-    this.mini = false;
-    this.modeSizes = { full: null, mini: null };
+    this.docked = false;
+    this.removeAttribute("docked");
+    this.removeAttribute("dock-side");
+    this.removeAttribute("docked-inactive");
     this.blockWidth = null;
     this.blockHeight = null;
     this.style.removeProperty("width");
@@ -759,6 +805,10 @@ export class FloatingPanel extends Block {
 
   hidePanel() {
     this.clearShowAnimation();
+    if (this.id && dockManager.isPanelDocked(this.id)) {
+      dockManager.undockOnHide(this.id);
+    }
+    this.docked = false;
     this.pinned = false;
     // Keep blockWidth/blockHeight so a resized panel restores its size on reopen.
     this.style.display = "none";
@@ -794,7 +844,7 @@ export class FloatingPanel extends Block {
    * hosts back on-screen. Called when panels spawn via {@link playShowAnimation}.
    */
   fitToViewport(margin = 8) {
-    if (this.style.display === "none") return;
+    if (this.style.display === "none" || this.docked) return;
 
     const maxW = Math.max(120, window.innerWidth - margin * 2);
     const maxH = Math.max(120, window.innerHeight - margin * 2);
@@ -858,6 +908,184 @@ export class FloatingPanel extends Block {
   /** Docks / always-on chrome can opt out. */
   protected playsShowAnimation(): boolean {
     return true;
+  }
+
+  /** Subclass hook for scrollable-content panels that can shrink smaller than content. */
+  protected allowsScrollableMinBounds(): boolean {
+    return this.scrollableMinBounds;
+  }
+
+  protected getScrollableMinWidth(): number {
+    const raw = parseFloat(getComputedStyle(this).getPropertyValue("--panel-min-width"));
+    if (Number.isFinite(raw) && raw > 0) return Math.ceil(raw);
+    return 180;
+  }
+
+  protected getScrollableMinHeight(): number {
+    return 120;
+  }
+
+  /** Measure minimum content width without clipping children. */
+  protected measureContentMinWidth(): number {
+    if (!this.isConnected || this.style.display === "none") {
+      return this.getScrollableMinWidth();
+    }
+    const block = this.renderRoot.querySelector<HTMLElement>(".block");
+    if (!block) return this.getScrollableMinWidth();
+    const face = this.renderRoot.querySelector<HTMLElement>(".face");
+    const containedEls = [...this.renderRoot.querySelectorAll<HTMLElement>(".face, .tools-rail")];
+
+    const prevHost = {
+      width: this.style.width,
+      minWidth: this.style.minWidth,
+      maxWidth: this.style.maxWidth,
+    };
+    const prevFaceOverflow = face?.style.overflowX ?? "";
+    const prevContainerTypes = containedEls.map((el) => el.style.containerType);
+
+    try {
+      for (const el of containedEls) el.style.containerType = "normal";
+      if (face) face.style.overflowX = "visible";
+      this.style.width = "min-content";
+      this.style.minWidth = "0px";
+      this.style.maxWidth = "none";
+      void block.offsetWidth;
+
+      const measured = Math.ceil(
+        Math.max(
+          block.getBoundingClientRect().width,
+          block.scrollWidth,
+          face ? face.scrollWidth : 0,
+        ),
+      );
+      return measured > 0 ? measured : this.getScrollableMinWidth();
+    } finally {
+      this.style.width = prevHost.width;
+      this.style.minWidth = prevHost.minWidth;
+      this.style.maxWidth = prevHost.maxWidth;
+      if (face) face.style.overflowX = prevFaceOverflow;
+      containedEls.forEach((el, i) => {
+        el.style.containerType = prevContainerTypes[i];
+      });
+    }
+  }
+
+  /** Measure minimum content height when constrained to `targetWidth`. */
+  protected measureContentMinHeight(targetWidth?: number): number {
+    if (!this.isConnected || this.style.display === "none") {
+      return this.getScrollableMinHeight();
+    }
+    const block = this.renderRoot.querySelector<HTMLElement>(".block");
+    if (!block) return this.getScrollableMinHeight();
+    const face = this.renderRoot.querySelector<HTMLElement>(".face");
+    const body = this.renderRoot.querySelector<HTMLElement>(".panel-body");
+
+    const prevHost = {
+      width: this.style.width,
+      minWidth: this.style.minWidth,
+      maxWidth: this.style.maxWidth,
+      height: this.style.height,
+      minHeight: this.style.minHeight,
+      maxHeight: this.style.maxHeight,
+    };
+    const prevBlock = {
+      height: block.style.height,
+      minHeight: block.style.minHeight,
+      maxHeight: block.style.maxHeight,
+      flex: block.style.flex,
+    };
+    const prevBody = body
+      ? { height: body.style.height, minHeight: body.style.minHeight, flex: body.style.flex }
+      : null;
+    const prevFace = face
+      ? {
+          height: face.style.height,
+          minHeight: face.style.minHeight,
+          flex: face.style.flex,
+          overflowY: face.style.overflowY,
+        }
+      : null;
+
+    try {
+      if (targetWidth != null && targetWidth > 0) {
+        this.style.width = `${Math.round(targetWidth)}px`;
+        this.style.minWidth = "0px";
+        this.style.maxWidth = "none";
+      }
+      this.style.height = "auto";
+      this.style.minHeight = "0px";
+      this.style.maxHeight = "none";
+      block.style.height = "auto";
+      block.style.minHeight = "0px";
+      block.style.maxHeight = "none";
+      block.style.flex = "0 0 auto";
+      if (body) {
+        body.style.height = "auto";
+        body.style.minHeight = "0px";
+        body.style.flex = "0 0 auto";
+      }
+      if (face) {
+        face.style.height = "auto";
+        face.style.minHeight = "0px";
+        face.style.flex = "0 0 auto";
+        face.style.overflowY = "visible";
+      }
+      void block.offsetHeight;
+      const measured = Math.ceil(block.getBoundingClientRect().height);
+      return measured > 0 ? measured : this.getScrollableMinHeight();
+    } finally {
+      this.style.width = prevHost.width;
+      this.style.minWidth = prevHost.minWidth;
+      this.style.maxWidth = prevHost.maxWidth;
+      this.style.height = prevHost.height;
+      this.style.minHeight = prevHost.minHeight;
+      this.style.maxHeight = prevHost.maxHeight;
+      block.style.height = prevBlock.height;
+      block.style.minHeight = prevBlock.minHeight;
+      block.style.maxHeight = prevBlock.maxHeight;
+      block.style.flex = prevBlock.flex;
+      if (body && prevBody) {
+        body.style.height = prevBody.height;
+        body.style.minHeight = prevBody.minHeight;
+        body.style.flex = prevBody.flex;
+      }
+      if (face && prevFace) {
+        face.style.height = prevFace.height;
+        face.style.minHeight = prevFace.minHeight;
+        face.style.flex = prevFace.flex;
+        face.style.overflowY = prevFace.overflowY;
+      }
+    }
+  }
+
+  protected override getResizeMinWidth(): number {
+    if (this.allowsScrollableMinBounds()) {
+      return this.getScrollableMinWidth();
+    }
+    return Math.max(80, this.measureContentMinWidth());
+  }
+
+  protected override getResizeMinHeight(width: number): number {
+    if (this.allowsScrollableMinBounds()) {
+      return this.getScrollableMinHeight();
+    }
+    return Math.max(48, this.measureContentMinHeight(width));
+  }
+
+  /** Minimum panel width when docked (excludes outer dock padding). */
+  getDockMinWidth(fallback = 160): number {
+    if (this.allowsScrollableMinBounds()) {
+      return fallback;
+    }
+    return Math.max(48, this.measureContentMinWidth());
+  }
+
+  /** Minimum panel height at `contentWidth` when docked (excludes dock header/padding). */
+  getDockMinHeight(contentWidth?: number, fallback = 120): number {
+    if (this.allowsScrollableMinBounds()) {
+      return fallback;
+    }
+    return Math.max(40, this.measureContentMinHeight(contentWidth));
   }
 
   protected override getFaceScrollbarMount(): HTMLElement | null {
@@ -945,57 +1173,23 @@ export class FloatingPanel extends Block {
     return false;
   }
 
-  /** Panels that support compact mini-window mode opt in here. */
-  protected showsMiniToggle(): boolean {
-    return false;
-  }
-
-  private persistModeSize(mode: "full" | "mini") {
-    const rect = this.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    this.modeSizes[mode] = { width: rect.width, height: rect.height };
-  }
-
-  private applyModeSize(mode: "full" | "mini") {
-    const saved = this.modeSizes[mode];
-    if (!saved) {
-      this.blockWidth = null;
-      this.blockHeight = null;
-      return;
-    }
-    this.blockWidth = saved.width;
-    this.blockHeight = saved.height;
-  }
-
-  protected override willUpdate(changed: PropertyValues<this>) {
-    super.willUpdate(changed);
-    if (!this.showsMiniToggle() || !changed.has("mini")) return;
-    const prev = changed.get("mini") as boolean | undefined;
-    // Initial render — nothing to swap yet.
-    if (prev === undefined) return;
-    // Layout still reflects the previous mode; stash it, then restore the other.
-    this.persistModeSize(prev ? "mini" : "full");
-    this.applyModeSize(this.mini ? "mini" : "full");
-  }
-
   /**
-   * Title bar row: title (left), drag pill (center), mini + close (right).
+   * Title bar row: title (left), drag pill (center), close (right).
    * Close is always shown when `showPinnedClose` is set (not gated on detach).
    */
   protected renderDragHandlePill(title?: string) {
     const showClose = this.showPinnedClose;
-    const showMini = this.showsMiniToggle();
     const showPill = this.draggable && this.showsDragHandlePill();
     // Whole top bar (pill + title chrome) is the move handle when draggable.
     const headerDraggable =
       this.draggable && (showPill || this.headerActsAsDragHandle());
-    if (!showPill && !headerDraggable && !title && !showClose && !showMini) {
+    if (!showPill && !headerDraggable && !title && !showClose) {
       return html``;
     }
 
     return html`
       <div
-        class="panel-header ${title ? "has-title" : ""} ${showMini ? "has-mini" : ""} ${showClose ? "has-close" : ""} ${headerDraggable ? "is-drag-handle" : ""}"
+        class="panel-header ${title ? "has-title" : ""} ${showClose ? "has-close" : ""} ${headerDraggable ? "is-drag-handle" : ""}"
         ?data-drag-handle=${headerDraggable}
         title=${headerDraggable ? "Drag to move" : nothing}
       >
@@ -1008,7 +1202,6 @@ export class FloatingPanel extends Block {
             : nothing}
         </div>
         <div class="panel-header-slot panel-header-end">
-          ${showMini ? this.renderPanelMiniToggle() : nothing}
           ${showClose ? this.renderPanelClose() : nothing}
         </div>
       </div>
@@ -1017,24 +1210,6 @@ export class FloatingPanel extends Block {
 
   protected renderPanelTitle(title: string) {
     return html`<h3 class="panel-title"><span>${title}</span></h3>`;
-  }
-
-  protected renderPanelMiniToggle() {
-    return html`
-      <button
-        type="button"
-        class="panel-header-mini"
-        title=${this.mini ? "Expand panel" : "Mini window. Hide secondary sections"}
-        aria-label=${this.mini ? "Expand panel" : "Mini window"}
-        aria-pressed=${this.mini ? "true" : "false"}
-        data-interactive
-        @click=${(e: Event) => {
-          e.stopPropagation();
-          this.mini = !this.mini;
-        }}
-      >
-      </button>
-    `;
   }
 
   protected renderPanelClose() {

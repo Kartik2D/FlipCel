@@ -460,15 +460,7 @@ function ColorPickerFeatures<T extends PanelConstructor>(Base: T) {
       `;
 
       return html`
-        ${showVariantTabs
-          ? this.mini
-            ? variantTabs
-            : html`
-                <flipcel-panel-section title="Picker" data-interactive>
-                  ${variantTabs}
-                </flipcel-panel-section>
-              `
-          : nothing}
+        ${showVariantTabs ? variantTabs : nothing}
         ${showPalette
           ? this.renderPalette()
           : html`
@@ -500,11 +492,11 @@ function ColorPickerFeatures<T extends PanelConstructor>(Base: T) {
     }
 
     protected showDocumentColorSwatches(): boolean {
-      return !this.mini;
+      return true;
     }
 
     protected showHexField(): boolean {
-      return !this.mini;
+      return true;
     }
 
     /** Main color panel exposes Recolor; stage popup does not. */
@@ -521,22 +513,17 @@ export class FlipCelColorPanel extends ColorPickerFeatures(FloatingPanel) {
   /** Picker flex-fills the panel; keep a single-column stack. */
   @property({ type: Boolean, reflect: true }) override masonry = false;
 
-  protected override showsMiniToggle(): boolean {
-    return true;
-  }
-
   static styles = css`
     ${FloatingPanel.styles}
     ${colorPickerSharedStyles}
 
     :host {
-      /* Floor that fits the tab row, a square wheel beside the slider, and the hex field.
-         Wider than this only adds slack beside the tabs; taller only letterboxes the circle. */
-      --panel-width: 264px;
-      --panel-min-width: 264px;
-      --panel-height: 396px;
+      --panel-width: 248px;
+      --panel-min-width: 248px;
+      /* Tab row plus the wheel. Palette uses the same body. */
+      --panel-height: 256px;
       height: var(--panel-height);
-      min-height: var(--panel-height);
+      min-height: 248px;
       --picker-border-width: 2px;
       --picker-border-color: var(--block-border, #9f9f9f);
       --picker-slider-width: 20px;
@@ -544,39 +531,53 @@ export class FlipCelColorPanel extends ColorPickerFeatures(FloatingPanel) {
       --picker-circle-size: 36vmin;
     }
 
-    :host([mini]) {
-      --panel-width: 248px;
-      --panel-min-width: 248px;
-      /* Tab row plus the wheel. Palette uses the same body. */
-      --panel-height: 256px;
-      min-height: 248px;
-    }
-
-    :host([mini]) .variant-tabs {
+    .variant-tabs {
       gap: 4px;
     }
 
-    :host([mini]) .variant-tabs > blocky-button {
+    .variant-tabs > blocky-button {
       --block-font-size: 11px;
       --block-face-padding: 4px 0;
     }
 
     .picker-wrap {
       flex: 1 1 auto;
-      min-height: 200px;
+      min-height: 0;
     }
 
-    :host([mini]) .picker-wrap {
+    :host([docked]) {
+      --panel-min-width: 0;
+      height: auto;
       min-height: 0;
+    }
+
+    :host([docked]) .panel-body > .face {
+      overflow-y: auto;
     }
   `;
 
+  protected override showHexField(): boolean {
+    return false;
+  }
+
+  protected override showDocumentColorSwatches(): boolean {
+    return false;
+  }
+
   protected override getResizeMinWidth(): number {
-    return this.mini ? 248 : 264;
+    return 248;
   }
 
   protected override getResizeMinHeight(_width: number): number {
-    return this.mini ? 248 : 396;
+    return 248;
+  }
+
+  override getDockMinWidth(): number {
+    return 220;
+  }
+
+  override getDockMinHeight(): number {
+    return 200;
   }
 
   render() {
