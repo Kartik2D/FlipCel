@@ -18,6 +18,7 @@ import { anchorPanelBelowTrigger, raisePanelZIndex } from "../primitives/panel-a
 import { dockManager } from "../dock/dock-manager";
 import {
   animateCenteredScaleX,
+  FLIPCEL_MOTION_OVERSHOOT_EASING,
   FLIPCEL_MOTION_OVERSHOOT_MS,
 } from "../motion";
 import {
@@ -978,24 +979,121 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     return this.renderRoot.querySelector(".dock-icons");
   }
 
-  /** Grow/shrink the icon dock from center with overshoot around a content change. */
-  private async runDockResizeAnimation(mutate: () => void) {
-    if (this.skipNextDockMotion || this.docked) {
+  private groupSelectorFor(panelId: string): string {
+    return LEFT_PANEL_ID_SET.has(panelId) ? ".topbar-left-group" : ".dock-group-panels";
+  }
+
+  private isVerticalDock(): boolean {
+    if (!this.docked) return false;
+    const side = this.getAttribute("dock-side");
+    return side === "left" || side === "right";
+  }
+
+  /**
+   * Grow/shrink the inset group background with the same overshoot as the button pop.
+   * The docked bar fills its slot, so the outer shell width never changes — the group
+   * that gained or lost the toggle is what has to move.
+   */
+  private async runDockResizeAnimation(panelId: string, mutate: () => void) {
+    if (this.skipNextDockMotion) {
       mutate();
       return;
     }
 
     const token = ++this.dockResizeToken;
-    const fromEl = this.iconsDockEl();
-    const fromWidth = fromEl?.offsetWidth ?? 0;
+    const selector = this.groupSelectorFor(panelId);
+    const before = this.renderRoot.querySelector<HTMLElement>(selector);
+    const fromWidth = before?.offsetWidth ?? 0;
+    const fromHeight = before?.offsetHeight ?? 0;
+    const fromDockWidth = this.iconsDockEl()?.offsetWidth ?? 0;
+
     mutate();
     await this.updateComplete;
     if (token !== this.dockResizeToken) return;
-    const el = this.iconsDockEl();
-    if (!el) return;
-    await animateCenteredScaleX(el, fromWidth, undefined, {
+
+    const group = this.renderRoot.querySelector<HTMLElement>(selector);
+    if (group && (await this.animateGroupBox(group, fromWidth, fromHeight, token))) return;
+
+    if (this.docked) return;
+    const dock = this.iconsDockEl();
+    if (!dock) return;
+    await animateCenteredScaleX(dock, fromDockWidth, undefined, {
       baseTransform: "none",
       isCurrent: () => token === this.dockResizeToken,
+    });
+  }
+
+  /** Animate the group box so its background grows/shrinks instead of snapping. Returns false if size didn't change. */
+  private animateGroupBox(
+    el: HTMLElement,
+    fromWidth: number,
+    fromHeight: number,
+    token: number,
+  ): Promise<boolean> {
+    const vertical = this.isVerticalDock();
+    el.style.transition = "none";
+    el.style.width = "";
+    el.style.height = "";
+    const row = el.querySelector<HTMLElement>(".dock-btn")?.offsetHeight ?? 0;
+    const wraps = row > 0 && el.offsetHeight > row + 16;
+    if (!vertical && !wraps) el.style.flexWrap = "nowrap";
+    const targetWidth = el.offsetWidth;
+    const targetHeight = el.offsetHeight;
+
+    const axes: Array<"width" | "height"> = [];
+    if (targetWidth >= 0.5 && (fromWidth < 0.5 || Math.abs(targetWidth - fromWidth) >= 0.5)) {
+      axes.push("width");
+    }
+    if (targetHeight >= 0.5 && (fromHeight < 0.5 || Math.abs(targetHeight - fromHeight) >= 0.5)) {
+      axes.push("height");
+    }
+    if (axes.length === 0) {
+      el.style.flexWrap = "";
+      el.style.transition = "";
+      return Promise.resolve(false);
+    }
+
+    const startWidth = fromWidth < 0.5 ? targetWidth * 0.55 : fromWidth;
+    const startHeight = fromHeight < 0.5 ? targetHeight * 0.55 : fromHeight;
+    el.style.overflow = "visible";
+    el.style.flexShrink = "0";
+    el.style.minWidth = "0";
+    el.style.minHeight = "0";
+    if (axes.includes("width")) el.style.width = `${startWidth}px`;
+    if (axes.includes("height")) el.style.height = `${startHeight}px`;
+    void el.offsetWidth;
+
+    const pending = new Set(axes);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        el.removeEventListener("transitionend", onEnd);
+        window.clearTimeout(fallback);
+        if (token === this.dockResizeToken) {
+          el.style.transition = "";
+          el.style.width = "";
+          el.style.height = "";
+          el.style.minWidth = "";
+          el.style.minHeight = "";
+          el.style.flexWrap = "";
+          el.style.flexShrink = "";
+          el.style.overflow = "";
+        }
+        resolve(true);
+      };
+      const onEnd = (e: TransitionEvent) => {
+        if (e.target !== el || !pending.has(e.propertyName as "width" | "height")) return;
+        pending.delete(e.propertyName as "width" | "height");
+        if (pending.size === 0) finish();
+      };
+      el.addEventListener("transitionend", onEnd);
+      const fallback = window.setTimeout(finish, FLIPCEL_MOTION_OVERSHOOT_MS + 80);
+      const timing = `${FLIPCEL_MOTION_OVERSHOOT_MS}ms ${FLIPCEL_MOTION_OVERSHOOT_EASING}`;
+      el.style.transition = axes.map((axis) => `${axis} ${timing}`).join(", ");
+      if (axes.includes("width")) el.style.width = `${targetWidth}px`;
+      if (axes.includes("height")) el.style.height = `${targetHeight}px`;
     });
   }
 
@@ -1010,7 +1108,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   /** Drop the toggle immediately; dock width still animates closed. */
   private beginButtonExit(id: string, applyVisibility: () => void) {
-    void this.runDockResizeAnimation(() => {
+    void this.runDockResizeAnimation(id, () => {
       applyVisibility();
       this.knownTriggerIds.delete(id);
     });
@@ -1192,7 +1290,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
           el.style.display = "none";
         }
       };
-      void this.runDockResizeAnimation(() => {
+      void this.runDockResizeAnimation(id, () => {
         apply();
         this.markEntering([id]);
       });
@@ -1230,7 +1328,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     };
 
     if (!wasShown && willBeShown) {
-      void this.runDockResizeAnimation(() => {
+      void this.runDockResizeAnimation(id, () => {
         apply();
         this.markEntering([id]);
       });
