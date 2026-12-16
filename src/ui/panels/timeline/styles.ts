@@ -288,6 +288,33 @@ export const timelinePanelStyles = css`
     background: var(--flipcel-accent, #4a6fb5);
   }
 
+  .strip-row.symbol-layer .span-pill,
+  .strip-row.symbol-layer .span-dot--filled {
+    background: var(--flipcel-symbol-accent, #6b5cff);
+  }
+
+  .strip-row.symbol-layer .span-dot {
+    border-color: var(--flipcel-symbol-accent, #6b5cff);
+  }
+
+  /* Classic tween: arrow toward the next pose. Unpaired tweens stay dashed. */
+  .span-pill.span-pill--tween {
+    height: 8px;
+    background: var(--flipcel-symbol-accent, #6b5cff);
+    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%);
+  }
+
+  .span-pill.span-pill--tween-broken,
+  .span-dot.span-dot--tween-broken {
+    background: transparent;
+    border: 1.5px dashed var(--flipcel-symbol-accent, #6b5cff);
+    box-shadow: none;
+  }
+
+  .strip-row.active .span-pill.span-pill--tween {
+    background: var(--flipcel-symbol-accent, #6b5cff);
+  }
+
   /* Drag-selected frame range: accent box over the strip, positioned with
      the same --f / --len technique as .span-pill. Shifted live while the
      block is being dragged to a new time. */
@@ -372,8 +399,10 @@ export const timelinePanelStyles = css`
     );
     padding: 4px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
+    max-width: 440px;
   }
 
   .frame-action-btn {
@@ -729,6 +758,82 @@ export const timelinePanelStyles = css`
 
   .tag-action-name:focus {
     background: color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 16%, transparent);
+  }
+
+  .symbol-frame-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .tag-action-mode,
+  .goto-frame input {
+    height: 28px;
+    margin: 0;
+    padding: 0 6px;
+    border: none;
+    border-radius: 6px;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--flipcel-text-primary, #1a1a1a);
+    background: color-mix(in srgb, var(--flipcel-text-primary, #1a1a1a) 8%, transparent);
+  }
+
+  .goto-actions-fixed,
+  .tween-actions-fixed {
+    position: fixed;
+    z-index: 2100;
+    transform: translate(-50%, -100%);
+    pointer-events: auto;
+    font-family: var(--flipcel-font, system-ui, sans-serif);
+    animation: frame-actions-pop-in 180ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
+  }
+
+  .goto-actions-face {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .goto-frame {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .goto-frame input {
+    width: 64px;
+  }
+
+  .goto-overlay {
+    z-index: 3;
+  }
+
+  .goto-marker {
+    position: absolute;
+    top: 2px;
+    left: calc((var(--f) + 0.5) * var(--frame-cell-w, 15px));
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    padding: 0;
+    border: none;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 6px solid var(--flipcel-accent, #6d5efc);
+    background: none;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  .goto-marker.on {
+    border-top-color: var(--flipcel-text-primary, #1a1a1a);
   }
 
   .strip-ruler {

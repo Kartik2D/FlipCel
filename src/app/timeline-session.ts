@@ -10,6 +10,8 @@ import {
   DEFAULT_FRAME_RATE,
   DEFAULT_DURATION,
 } from "../document/document";
+import type { KeyframeTween } from "../document/keyframes";
+import type { GotoTarget, SymbolPlayMode } from "../document/symbols";
 import { EXAMPLE_DOCUMENTS } from "../document/startup-document";
 import { downloadDocument, pickDocumentFile, loadAutosave, saveAutosave } from "../document/persistence";
 import { assetCache } from "../document/assets";
@@ -23,6 +25,11 @@ import type { StageRenderer } from "../render/stage-renderer";
 import type { FlipCelLayersPanel } from "../ui/register";
 import type { ToolId } from "../tools/registry";
 import type { FrameRangeDetail } from "./panel-bridge";
+
+/** Absorbs +/-1ms rAF jitter on integer boundaries (well under half a 120Hz tick). */
+const PLAYBACK_SNAP_EPS_MS = 2;
+/** ~60 Hz cap for LT-off sub-frame repaints (14.5ms paints every 60Hz tick, every 2nd 120Hz tick). */
+const SUBFRAME_MIN_INTERVAL_MS = 14.5;
 import {
   layerStore,
   stageStore,
@@ -87,8 +94,17 @@ export class TimelineSession {
   private readonly deps: TimelineSessionDeps;
   /** Autosave captured at session start (before the blank launch doc overwrites IDB). */
   private sessionAutosaveCandidate: SerializedDocument | null = null;
-  /** Accumulates wall-clock time between animation frame advances during playback. */
-  private playbackAccumulatorMs = 0;
+  /** Wall-clock anchor for drift-free playback. */
+  private playbackClock: {
+    startMs: number;
+    startFrame: number;
+    fps: number;
+    duration: number;
+    lastIntegerFrame: number;
+    loopIndex: number;
+  } | null = null;
+  /** Last timestamp a sub-frame LT-off repaint was queued (for 60 Hz cap). */
+  private lastSubFramePaintMs = 0;
 
   constructor(deps: TimelineSessionDeps) {
     this.deps = deps;
@@ -109,21 +125,85 @@ export class TimelineSession {
   }
 
   /** Advance the animation playhead during playback (driven by the frame loop). */
-  stepPlayback(dtMs: number): void {
+  stepPlayback(nowMs: number): void {
     const { documentManager, requestRedraw } = this.deps;
     if (!documentManager.isPlaying()) {
-      this.playbackAccumulatorMs = 0;
+      this.playbackClock = null;
+      this.lastSubFramePaintMs = 0;
+      documentManager.previewPlayback(null);
       return;
     }
-    this.playbackAccumulatorMs += dtMs;
-    const frameMs = 1000 / documentManager.getFrameRate();
-    if (this.playbackAccumulatorMs < frameMs) return;
-    // Advance one frame per repaint at most; drop backlog to avoid spiraling.
-    this.playbackAccumulatorMs = this.playbackAccumulatorMs % frameMs;
-    const prev = documentManager.getCurrentFrame();
-    const next = (prev + 1) % documentManager.getDuration();
-    documentManager.gotoFrame(next);
-    if (next < prev) this.syncAudio();
+
+    const fps = documentManager.getFrameRate();
+    const duration = Math.max(1, documentManager.getDuration());
+    const current = documentManager.getCurrentFrame();
+    const stepped = documentManager.isRealTimeLockEnabled();
+
+    // Anchor on playback start, or re-anchor if FPS/duration/playhead changed externally.
+    if (
+      !this.playbackClock ||
+      this.playbackClock.fps !== fps ||
+      this.playbackClock.duration !== duration ||
+      this.playbackClock.lastIntegerFrame !== current
+    ) {
+      this.playbackClock = {
+        startMs: nowMs,
+        startFrame: current,
+        fps,
+        duration,
+        lastIntegerFrame: current,
+        loopIndex: 0,
+      };
+      this.lastSubFramePaintMs = nowMs;
+      if (stepped) documentManager.previewPlayback(null);
+      return;
+    }
+
+    const clock = this.playbackClock;
+    const elapsedMs = Math.max(0, nowMs - clock.startMs);
+
+    if (stepped) {
+      // LT on: snap integer frames with 2ms lead-in so 60fps never skips a refresh on +/-1ms jitter.
+      const totalFrames = Math.floor(((elapsedMs + PLAYBACK_SNAP_EPS_MS) * fps) / 1000);
+      const raw = clock.startFrame + totalFrames;
+      const next = raw % duration;
+      const loopIndex = Math.floor(raw / duration);
+      if (next === current && loopIndex === clock.loopIndex) {
+        documentManager.previewPlayback(null);
+        return;
+      }
+      const wrapped = loopIndex > clock.loopIndex;
+      clock.lastIntegerFrame = next;
+      clock.loopIndex = loopIndex;
+      documentManager.gotoFrame(next, null);
+      if (wrapped) this.syncAudio();
+      requestRedraw();
+      return;
+    }
+
+    // LT off: continuous fractional clock, capped at ~60 Hz between integer ticks.
+    const exactFrames = (elapsedMs * fps) / 1000;
+    const raw = clock.startFrame + exactFrames;
+    const intRaw = Math.floor(raw);
+    const next = intRaw % duration;
+    const loopIndex = Math.floor(intRaw / duration);
+    const frac = Math.min(raw - intRaw, 0.999);
+    const sample = frac > 0 ? next + frac : null;
+
+    if (next !== current || loopIndex !== clock.loopIndex) {
+      const wrapped = loopIndex > clock.loopIndex;
+      clock.lastIntegerFrame = next;
+      clock.loopIndex = loopIndex;
+      this.lastSubFramePaintMs = nowMs;
+      documentManager.gotoFrame(next, sample);
+      if (wrapped) this.syncAudio();
+      requestRedraw();
+      return;
+    }
+
+    if (nowMs - this.lastSubFramePaintMs < SUBFRAME_MIN_INTERVAL_MS) return;
+    this.lastSubFramePaintMs = nowMs;
+    documentManager.previewPlayback(next + frac);
     requestRedraw();
   }
 
@@ -298,6 +378,17 @@ export class TimelineSession {
     }
   }
 
+  onKeyframeTweenSet(layerId: string, frame: number, tween: KeyframeTween | null): void {
+    const { documentManager, historyManager, requestRedraw } = this.deps;
+    if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;
+    // Commit a live pose first so a mid-tween edit is keyed before the ease changes.
+    const committed = documentManager.commitDirtyLayerContent();
+    const tweened = documentManager.setKeyframeTween(layerId, frame, tween);
+    if (!committed && !tweened) return;
+    historyManager.snapshot();
+    requestRedraw();
+  }
+
   onTagAdd(start: number, end: number): void {
     const { documentManager, historyManager } = this.deps;
     if (documentManager.addFrameTag(start, end)) {
@@ -324,6 +415,23 @@ export class TimelineSession {
     if (documentManager.resizeFrameTag(id, start, end)) {
       historyManager.snapshot("Resize tag");
     }
+  }
+
+  onTagModeChange(id: string, mode: SymbolPlayMode): void {
+    const { documentManager, historyManager, requestRedraw } = this.deps;
+    if (!documentManager.setFrameTagMode(id, mode)) return;
+    historyManager.snapshot("Tag animation");
+    requestRedraw();
+  }
+
+  onGotoMarkerSet(layerId: string, frame: number, target: GotoTarget | null): void {
+    const { documentManager, historyManager, requestRedraw } = this.deps;
+    if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;
+    const committed = documentManager.commitDirtyLayerContent();
+    const marked = documentManager.setGotoMarker(layerId, frame, target);
+    if (!committed && !marked) return;
+    historyManager.snapshot("Goto marker");
+    requestRedraw();
   }
 
   /** Delete a frame range; without one, the playhead frame on the active layer. */
@@ -600,7 +708,8 @@ export class TimelineSession {
       this.deps.magicMorphController.deactivate();
       await this.commitLiveEdits();
       closeFunctionsPanelHidden();
-      this.playbackAccumulatorMs = 0;
+      this.playbackClock = null;
+      this.lastSubFramePaintMs = 0;
     }
     documentManager.setPlaying(playing);
     this.syncAudio();

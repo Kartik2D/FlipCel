@@ -1552,8 +1552,8 @@ export class FlipCelTopBarPanel extends FloatingPanel {
             type="button"
             class="pb-btn pb-lt ${t.realTimeLock ? "on" : ""}"
             data-help="playback.lock-time"
-            aria-label="Lock Time: keep the shot the same length when fps changes"
-            title="Lock Time"
+            aria-label="Lock Time: stretch frames when fps changes, and step tweens. Off plays tweens every canvas frame."
+            title="Lock Time. On: stretch frames and step tweens. Off: tweens play smooth."
             @click=${() => realTimeLockStore.set(!realTimeLockStore.get())}
           >LT</button>
         </span>

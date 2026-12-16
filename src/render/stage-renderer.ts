@@ -12,14 +12,17 @@
 import type { CanvasConfig } from "../geometry/types";
 import type { Camera } from "./camera";
 import { stageStore } from "../state/document-ui";
-import { coveringKeyframeOf, EMPTY_CONTENT_ID, type Keyframe } from "../document/keyframes";
+import { type Keyframe } from "../document/keyframes";
 import {
   childFrameFor,
   newInstanceId,
   resolveSymbolFrame,
+  resolveTrackPlaybackAtFrame,
   type SymbolInstanceData,
+  type SymbolPlayback,
   type SymbolResolver,
 } from "../document/symbols";
+import { resolveTrackContentAtFrame } from "../document/tweens";
 import { parseImageContent } from "../document/image-content";
 import {
   VectorLayer,
@@ -124,6 +127,7 @@ export interface BackdropTrack {
   visible: boolean;
   kind?: string;
   keyframes: Keyframe[];
+  gotos?: import("../document/symbols").GotoMarker[];
 }
 
 export interface BackdropLevel {
@@ -138,6 +142,12 @@ export interface OnionGhost {
   jsons: string[];
   opacity: number;
   color: string;
+}
+
+function playbackStamp(playback: SymbolPlayback | number): string {
+  const pb = typeof playback === "number" ? { elapsed: playback } : playback;
+  const goto = !pb.goto ? "" : pb.goto.kind === "tag" ? `t${pb.goto.tagId}` : `f${pb.goto.frame}`;
+  return `${pb.elapsed}:${goto}`;
 }
 
 export function composeContextToLocal(
@@ -271,13 +281,13 @@ export class StageRenderer {
   private fxScratchCtx: CanvasRenderingContext2D | null = null;
   private timelineFrame = 0;
   private timelineTime = 0;
-  private layerElapsed = new Map<string, number>();
+  private layerPlayback = new Map<string, SymbolPlayback>();
 
   private selection: SelectionPart[] = [];
   private ghosts: OnionGhost[] = [];
   private ghostOutline = true;
   private ghostOutlineWidth = 6;
-  private backdrop: { below: Array<{ json: string; xf: Affine; elapsed: number }>; above: Array<{ json: string; xf: Affine; elapsed: number }> } | null = null;
+  private backdrop: { below: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }>; above: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }> } | null = null;
   private aliasFix = true;
   /** Bumped when symbol definitions change (instance bounds depend on them). */
   private symbolEpoch = 0;
@@ -363,13 +373,13 @@ export class StageRenderer {
     layer.fxCache = null;
   }
 
-  setLayerElapsed(elapsed: Map<string, number>): void {
-    this.layerElapsed = elapsed;
+  setLayerPlayback(playback: Map<string, SymbolPlayback>): void {
+    this.layerPlayback = playback;
     this.requestRender();
   }
 
-  getLayerElapsed(layerId: string): number {
-    return this.layerElapsed.get(layerId) ?? 0;
+  getLayerPlayback(layerId: string): SymbolPlayback {
+    return this.layerPlayback.get(layerId) ?? { elapsed: 0 };
   }
 
   setAliasFixEnabled(enabled: boolean): void {
@@ -601,7 +611,14 @@ export class StageRenderer {
    * is (hold frames are free).
    */
   restoreLayersSnapshot(
-    layers: Array<{ id: string; name: string; visible: boolean; fx?: LayerFxEntry[]; json?: string }>,
+    layers: Array<{
+      id: string;
+      name: string;
+      visible: boolean;
+      fx?: LayerFxEntry[];
+      json?: string;
+      instances?: PlacedInstance[];
+    }>,
     activeLayerId: string,
   ): void {
     // Only something that changes pixels queues a paint: a pure hold frame
@@ -628,7 +645,10 @@ export class StageRenderer {
         layer.fx = nextFx;
         changed = true;
       }
-      if (w.json !== undefined) {
+      if (w.instances !== undefined) {
+        this.setLayerInstances(layer, w.instances);
+        changed = true;
+      } else if (w.json !== undefined) {
         this.loadLayerContent(layer, w.json);
         changed = true;
       }
@@ -672,6 +692,24 @@ export class StageRenderer {
       }
     }
     cell.instances = content.instances;
+  }
+
+  /** Fast in-place update for tweened symbol layers (no JSON parse or WASM alloc). */
+  private setLayerInstances(layer: StageLayer, instances: PlacedInstance[]): void {
+    this.selection = this.selection.filter((p) => {
+      if (p.layerId !== layer.id) return true;
+      p.base.free();
+      return false;
+    });
+    layer.imageAsset = null;
+    if (layer.cells.length === 1 && layer.cells[0]!.art.isEmpty()) {
+      layer.cells[0]!.instances = instances;
+      return;
+    }
+    for (const c of layer.cells) this.freeCell(c);
+    const cell = this.newCell();
+    cell.instances = instances;
+    layer.cells = [cell];
   }
 
   // ------------------------------------------------------------
@@ -914,16 +952,16 @@ export class StageRenderer {
     return this.instanceColorAt(inst, world, depth, elapsed) !== null;
   }
 
-  private instanceColorAt(inst: PlacedInstance, world: Px, depth: number, elapsed = 0): string | null {
+  private instanceColorAt(inst: PlacedInstance, world: Px, depth: number, elapsed: SymbolPlayback | number = 0): string | null {
     if (depth >= MAX_SYMBOL_DEPTH) return null;
     const symbol = this.resolver.getSymbol(inst.symbol);
     if (!symbol) return null;
     const local = applyAffine(invertAffine(inst.matrix), world);
-    const frame = childFrameFor(inst, elapsed, symbol.duration);
+    const frame = childFrameFor(inst, elapsed, symbol);
     const layers = resolveSymbolFrame(symbol, frame, this.resolver);
     for (let i = layers.length - 1; i >= 0; i--) {
       const { layer, content } = contentCache.get(layers[i].json);
-      const childElapsed = frame - layers[i].keyframeFrame;
+      const childElapsed = layers[i].playback;
       for (let k = content.instances.length - 1; k >= 0; k--) {
         const c = this.instanceColorAt(content.instances[k], local, depth + 1, childElapsed);
         if (c) return c;
@@ -1148,6 +1186,28 @@ export class StageRenderer {
     return [...touched];
   }
 
+  /**
+   * Move each instance-only selection part onto the layer `assign` returns.
+   * Used so a duplicated symbol instance lands on its own symbol layer.
+   */
+  rehomeSymbolSelection(
+    assign: (inst: PlacedInstance, fromLayerId: string) => string,
+  ): void {
+    for (const p of this.selection) {
+      if (!p.base.isEmpty() || p.instances.length !== 1) continue;
+      const inst = p.instances[0]!;
+      const nextId = assign(inst, p.layerId);
+      if (!nextId || nextId === p.layerId) continue;
+      const from = this.layers.get(p.layerId);
+      if (from) from.dirty = true;
+      p.layerId = nextId;
+      p.cellFrame = this.targetCell(nextId)?.frame ?? null;
+      const to = this.layers.get(nextId);
+      if (to) to.dirty = true;
+    }
+    this.requestRender();
+  }
+
   /** Move the whole selection onto another layer (stamp there on place). */
   moveSelectionToLayer(layerId: string): void {
     const cellFrame = this.targetCell(layerId)?.frame ?? null;
@@ -1213,7 +1273,7 @@ export class StageRenderer {
     return acc;
   }
 
-  private partBounds(p: Pick<SelectionPart, "base" | "instances" | "xf">, elapsed = 0): Bounds | null {
+  private partBounds(p: Pick<SelectionPart, "base" | "instances" | "xf">, elapsed: SymbolPlayback | number = 0): Bounds | null {
     let acc: Bounds | null = null;
     if (!p.base.isEmpty()) {
       if (this.isIdentity(p.xf)) acc = p.base.bounds();
@@ -1287,7 +1347,9 @@ export class StageRenderer {
     return true;
   }
 
-  updateSelectedInstances(patch: Partial<Omit<SymbolInstanceData, "iid">>): boolean {
+  updateSelectedInstances(
+    patch: Partial<Omit<SymbolInstanceData, "iid">> & { opacity?: number },
+  ): boolean {
     let changed = false;
     for (const p of this.selection) {
       for (const inst of p.instances) {
@@ -1303,23 +1365,32 @@ export class StageRenderer {
           inst.firstFrame = patch.firstFrame;
           changed = true;
         }
+        if (patch.opacity !== undefined && inst.opacity !== patch.opacity) {
+          if (patch.opacity >= 1) delete inst.opacity;
+          else inst.opacity = Math.max(0, Math.min(1, patch.opacity));
+          changed = true;
+        }
       }
     }
     if (changed) this.requestRender();
     return changed;
   }
 
-  instanceBounds(inst: PlacedInstance, depth: number, elapsed = 0): Bounds | null {
+  instanceBounds(inst: PlacedInstance, depth: number, elapsed: SymbolPlayback | number = 0): Bounds | null {
     if (depth >= MAX_SYMBOL_DEPTH) return null;
     const symbol = this.resolver.getSymbol(inst.symbol);
     if (!symbol) return null;
-    const frame = childFrameFor(inst, elapsed, symbol.duration);
+    const frame = childFrameFor(inst, elapsed, symbol);
     let acc: Bounds | null = null;
-    for (const l of resolveSymbolFrame(symbol, frame, this.resolver)) {
-      const { layer, content } = contentCache.get(l.json);
-      if (layer) acc = boundsUnion(acc, layer.bounds());
-      for (const c of content.instances) {
-        acc = boundsUnion(acc, this.instanceBounds(c, depth + 1, frame - l.keyframeFrame));
+    for (const l of resolveSymbolFrame(symbol, frame, this.resolver, false)) {
+      if (l.instance) {
+        acc = boundsUnion(acc, this.instanceBounds(l.instance, depth + 1, l.playback));
+      } else {
+        const { layer, content } = contentCache.get(l.json);
+        if (layer) acc = boundsUnion(acc, layer.bounds());
+        for (const c of content.instances) {
+          acc = boundsUnion(acc, this.instanceBounds(c, depth + 1, l.playback));
+        }
       }
     }
     return transformBounds(acc, inst.matrix);
@@ -1333,7 +1404,7 @@ export class StageRenderer {
       if (!layer || !layer.visible) continue;
       for (const cell of layer.cells) {
         acc = boundsUnion(acc, cell.art.bounds());
-        for (const inst of cell.instances) acc = boundsUnion(acc, this.instanceBounds(inst, 0, this.getLayerElapsed(id)));
+        for (const inst of cell.instances) acc = boundsUnion(acc, this.instanceBounds(inst, 0, this.getLayerPlayback(id)));
       }
     }
     return boundsUnion(acc, this.partsBounds(this.shownSelection()));
@@ -1446,8 +1517,8 @@ export class StageRenderer {
       this.clearContextBackdrop();
       return;
     }
-    const below: Array<{ json: string; xf: Affine; elapsed: number }> = [];
-    const above: Array<{ json: string; xf: Affine; elapsed: number }> = [];
+    const below: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }> = [];
+    const above: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }> = [];
     let acc: Affine = IDENTITY;
     for (let i = levels.length - 1; i >= 0; i--) {
       const level = levels[i];
@@ -1457,11 +1528,12 @@ export class StageRenderer {
       const entryIndex = level.tracks.findIndex((t) => t.id === level.layerId);
       level.tracks.forEach((track, index) => {
         if (!track.visible || track.kind === "audio" || track.kind === "image") return;
-        const kf = coveringKeyframeOf(track, frame);
-        if (!kf || kf.contentId === EMPTY_CONTENT_ID) return;
-        const json = this.resolver.getContent(kf.contentId);
-        if (!json) return;
-        const elapsed = frame - kf.frameIndex;
+        const resolved = resolveTrackContentAtFrame(track, frame, (id) =>
+          this.resolver.getContent(id),
+        );
+        if (!resolved.json) return;
+        const elapsed = resolveTrackPlaybackAtFrame(track, frame);
+        const json = resolved.json;
         const isEntry = index === entryIndex;
         if (isEntry) {
           // Entry layer: strip the entered instance, the rest goes below.
@@ -1529,7 +1601,7 @@ export class StageRenderer {
       if (!layer || !layer.visible) return;
       if (opts.layerIds && !opts.layerIds.has(id)) return;
       if (filledGhosts && index === Math.max(0, activeIndex)) this.drawGhosts(ctx, view, zoom);
-      const elapsed = this.getLayerElapsed(id);
+      const elapsed = this.getLayerPlayback(id);
       const drawLayer = (target: CanvasRenderingContext2D, layerView: Affine, layerZoom: number) => {
         if (layer.imageAsset) {
           this.drawImage(target, layerView, layer.imageAsset);
@@ -1599,7 +1671,7 @@ export class StageRenderer {
     return this.fxScratchCtx;
   }
 
-  private getFxLayerBounds(layer: StageLayer, elapsed: number, stageW: number, stageH: number): Bounds | null {
+  private getFxLayerBounds(layer: StageLayer, elapsed: SymbolPlayback | number, stageW: number, stageH: number): Bounds | null {
     if (layer.imageAsset) {
       const img = this.imageResolver(layer.imageAsset);
       if (!img || !img.naturalWidth || !img.naturalHeight) return null;
@@ -1634,7 +1706,7 @@ export class StageRenderer {
 
   private buildLayerFxCacheKey(
     layer: StageLayer,
-    elapsed: number,
+    elapsed: SymbolPlayback | number,
     passes: readonly FxPassInput[],
     stageW: number,
     stageH: number,
@@ -1683,7 +1755,7 @@ export class StageRenderer {
           contentKey += `/${inst.symbol}:${inst.mode}:${inst.firstFrame}:${inst.matrix.join(",")}`;
         }
       }
-      if (hasInstances) contentKey += `@e${elapsed}@se${this.symbolEpoch}`;
+      if (hasInstances) contentKey += `@e${playbackStamp(elapsed)}@se${this.symbolEpoch}`;
     }
 
     const timeKey = `${usesTime ? time : ""}|${usesFrame ? frame : ""}`;
@@ -1693,7 +1765,7 @@ export class StageRenderer {
   private drawCachedLayerWithFx(
     targetCtx: CanvasRenderingContext2D,
     layer: StageLayer,
-    elapsed: number,
+    elapsed: SymbolPlayback | number,
     drawInto: (ctx: CanvasRenderingContext2D, layerView: Affine, layerZoom: number) => void,
     view: Affine,
     zoom: number,
@@ -1857,7 +1929,7 @@ export class StageRenderer {
     ctx: CanvasRenderingContext2D,
     json: string,
     view: Affine,
-    elapsed: number,
+    elapsed: SymbolPlayback | number,
     fx: readonly LayerFxEntry[],
     time: number,
     frame: number,
@@ -1880,7 +1952,7 @@ export class StageRenderer {
       ctx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
       for (const cell of layer.cells) {
         this.drawArt(ctx, cell.art, zoom, 1);
-        for (const inst of cell.instances) this.drawInstance(ctx, inst, view, this.getLayerElapsed(layer.id), 0, 1);
+        for (const inst of cell.instances) this.drawInstance(ctx, inst, view, this.getLayerPlayback(layer.id), 0, 1);
         ctx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
       }
     }
@@ -1907,19 +1979,71 @@ export class StageRenderer {
     ctx.globalAlpha = prevAlpha;
   }
 
-  private drawInstance(ctx: CanvasRenderingContext2D, inst: PlacedInstance, parent: Affine, elapsed: number, depth: number, alpha: number, tint: string | null = null): void {
+  private symbolScratch: HTMLCanvasElement[] = [];
+  private symbolScratchDepth = 0;
+
+  /** Reused offscreen canvas so a symbol fades as one group. */
+  private borrowSymbolScratch(): HTMLCanvasElement | null {
+    if (typeof document === "undefined") return null;
+    let scratch = this.symbolScratch[this.symbolScratchDepth];
+    if (!scratch) {
+      scratch = document.createElement("canvas");
+      this.symbolScratch[this.symbolScratchDepth] = scratch;
+    }
+    const ctx = scratch.getContext("2d");
+    if (!ctx) return null;
+    this.symbolScratchDepth++;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    if (scratch.width !== w || scratch.height !== h) {
+      scratch.width = w;
+      scratch.height = h;
+    } else {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+    }
+    return scratch;
+  }
+
+  private drawInstance(ctx: CanvasRenderingContext2D, inst: PlacedInstance, parent: Affine, elapsed: SymbolPlayback | number, depth: number, alpha: number, tint: string | null = null): void {
     if (depth >= MAX_SYMBOL_DEPTH) return;
+    const opacity = inst.opacity ?? 1;
+    if (opacity <= 0) return;
+    if (opacity < 1 && !tint) {
+      const scratch = this.borrowSymbolScratch();
+      const sctx = scratch?.getContext("2d");
+      if (scratch && sctx) {
+        try {
+          const flat: PlacedInstance = { ...inst };
+          delete flat.opacity;
+          this.drawInstance(sctx, flat, parent, elapsed, depth, 1, null);
+          const prev = ctx.globalAlpha;
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalAlpha = alpha * opacity;
+          ctx.drawImage(scratch, 0, 0);
+          ctx.globalAlpha = prev;
+        } finally {
+          this.symbolScratchDepth = Math.max(0, this.symbolScratchDepth - 1);
+        }
+        return;
+      }
+    }
     const symbol = this.resolver.getSymbol(inst.symbol);
     if (!symbol) return;
-    const frame = childFrameFor(inst, elapsed, symbol.duration);
+    const frame = childFrameFor(inst, elapsed, symbol);
     const m = mulAffine(parent, inst.matrix);
-    for (const l of resolveSymbolFrame(symbol, frame, this.resolver)) {
-      this.drawContent(ctx, l.json, m, frame - l.keyframeFrame, depth + 1, alpha, tint);
+    const fade = tint ? alpha : alpha * opacity;
+    for (const l of resolveSymbolFrame(symbol, frame, this.resolver, false)) {
+      if (l.instance) {
+        this.drawInstance(ctx, l.instance, m, l.playback, depth + 1, fade, tint);
+      } else {
+        this.drawContent(ctx, l.json, m, l.playback, depth + 1, fade, tint);
+      }
     }
   }
 
   /** Draw a content string under a world→device matrix. */
-  drawContent(ctx: CanvasRenderingContext2D, json: string, m: Affine, elapsed: number, depth: number, alpha: number, tint: string | null = null): void {
+  drawContent(ctx: CanvasRenderingContext2D, json: string, m: Affine, elapsed: SymbolPlayback | number, depth: number, alpha: number, tint: string | null = null): void {
     const { layer, content } = contentCache.get(json);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
     const zoom = Math.hypot(m[0], m[1]) || 1;
@@ -1951,7 +2075,7 @@ export class StageRenderer {
     for (const inst of content.instances) {
       const symbol = this.resolver.getSymbol(inst.symbol);
       if (!symbol) continue;
-      const frame = childFrameFor(inst, 0, symbol.duration);
+      const frame = childFrameFor(inst, 0, symbol);
       const mm = mulAffine(m, inst.matrix);
       for (const l of resolveSymbolFrame(symbol, frame, this.resolver)) {
         this.strokeContent(ctx, l.json, mm, color, alpha, width, depth + 1);

@@ -3,6 +3,43 @@
  * resolution, and offscreen exports. No Paper, no stores.
  */
 
+/** Classic-tween easing from this keyframe toward the next pose. */
+export type TweenEase = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+
+export const TWEEN_EASES: readonly TweenEase[] = [
+  "linear",
+  "ease-in",
+  "ease-out",
+  "ease-in-out",
+];
+
+export const TWEEN_EASE_LABEL: Record<TweenEase, string> = {
+  linear: "Linear",
+  "ease-in": "Ease In",
+  "ease-out": "Ease Out",
+  "ease-in-out": "Ease In-Out",
+};
+
+export function isTweenEase(value: unknown): value is TweenEase {
+  return (
+    value === "linear" ||
+    value === "ease-in" ||
+    value === "ease-out" ||
+    value === "ease-in-out"
+  );
+}
+
+/** Present on a symbol-layer keyframe that tweens into the next keyframe. */
+export interface KeyframeTween {
+  ease: TweenEase;
+}
+
+export function normalizeKeyframeTween(raw: unknown): KeyframeTween | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const ease = (raw as { ease?: unknown }).ease;
+  return isTweenEase(ease) ? { ease } : undefined;
+}
+
 export interface Keyframe {
   frameIndex: number;
   contentId: string;
@@ -14,6 +51,11 @@ export interface Keyframe {
    * Frames not covered by any keyframe's span render empty.
    */
   holdUntil: number;
+  /**
+   * Classic tween toward the next non-blank keyframe. Only meaningful on
+   * symbol tracks; ignored (and cleared) on blank keyframes.
+   */
+  tween?: KeyframeTween;
 }
 
 /** Shared id for "empty layer" content, so blank layers/keyframes dedupe. */

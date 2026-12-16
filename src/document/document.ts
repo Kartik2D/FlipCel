@@ -55,34 +55,56 @@ import { CUSTOM_SHADER_TEMPLATE, getBuiltinShader } from "../render/fx/builtins"
 import {
   contentCache,
   contentFills,
+  decodeContent,
+  encodeContent,
   instanceContent,
   mergeContents,
   remapContentFills,
   translateContent,
+  type PlacedInstance,
 } from "../vector/content";
 import { Palette } from "../vector/palette";
 import {
   EMPTY_CONTENT_ID,
   contentIdAtFrame,
   coveringKeyframeOf,
+  normalizeKeyframeTween,
   previousKeyframeOf,
   type Keyframe,
+  type KeyframeTween,
+  type TweenEase,
 } from "./keyframes";
 import {
   cloneSymbol,
   cloneSymbols,
   newInstanceId,
+  isSymbolPlayMode,
+  normalizeGotos,
   normalizeSymbol,
+  resolveTrackPlaybackAtFrame,
   scanInstanceSymbolIds,
+  type GotoMarker,
+  type GotoTarget,
   type SymbolDefinition,
+  type SymbolPlayback,
+  type SymbolPlayMode,
   type SymbolResolver,
 } from "./symbols";
+import {
+  migrateTracksToSymbolLayers,
+  resolveTrackContentAtFrame,
+  tweenIsActive,
+  type ResolvedTrackContent,
+} from "./tweens";
 import { clearSymbolThumbnailCache, symbolThumbnailUrl } from "../render/symbol-thumbnail";
 
-export { EMPTY_CONTENT_ID, type Keyframe } from "./keyframes";
+export { EMPTY_CONTENT_ID, type Keyframe, type KeyframeTween, type TweenEase } from "./keyframes";
 export type {
+  GotoMarker,
+  GotoTarget,
   SymbolDefinition,
   SymbolInstanceData,
+  SymbolPlayback,
   SymbolPlayMode,
 } from "./symbols";
 
@@ -90,7 +112,7 @@ export type {
 // Types
 // ============================================================
 
-export type TrackKind = "vector" | "image" | "audio";
+export type TrackKind = "vector" | "symbol" | "image" | "audio";
 
 export interface AudioClip {
   assetId: string;
@@ -113,20 +135,37 @@ export interface LayerTrack {
   locked: boolean;
   /** Missing/unknown treated as vector. */
   kind?: TrackKind;
+  /** Symbol placed by this track, when `kind === "symbol"`. */
+  symbolId?: string;
   /** Present on audio tracks. */
   audio?: AudioClip;
   /** Ordered per-layer shader FX stack (bottom-to-top pass order). */
   fx?: LayerFxEntry[];
   /** Sorted by frameIndex ascending. May be empty (every frame empty). */
   keyframes: Keyframe[];
+  /** Symbol-layer jumps, sorted by frame. Omitted when empty. */
+  gotos?: GotoMarker[];
 }
 
 export function trackKind(track: Pick<LayerTrack, "kind">): TrackKind {
-  return track.kind === "image" || track.kind === "audio" ? track.kind : "vector";
+  if (track.kind === "image" || track.kind === "audio" || track.kind === "symbol") {
+    return track.kind;
+  }
+  return "vector";
 }
 
 export function isVectorTrack(track: Pick<LayerTrack, "kind">): boolean {
   return trackKind(track) === "vector";
+}
+
+/** Vector or symbol artwork that can be selected and exported as content. */
+export function isArtTrack(track: Pick<LayerTrack, "kind">): boolean {
+  const kind = trackKind(track);
+  return kind === "vector" || kind === "symbol";
+}
+
+export function isSymbolTrack(track: Pick<LayerTrack, "kind">): boolean {
+  return trackKind(track) === "symbol";
 }
 
 export function trackKindFromLayer(
@@ -134,12 +173,14 @@ export function trackKindFromLayer(
 ): TrackKind {
   if (kind === "image") return "image";
   if (kind === "audio") return "audio";
+  if (kind === "symbol") return "symbol";
   return "vector";
 }
 
 export function layerKindFromTrack(kind?: TrackKind): Layer["kind"] {
   if (kind === "image") return "image";
   if (kind === "audio") return "audio";
+  if (kind === "symbol") return "symbol";
   return "regular";
 }
 
@@ -152,6 +193,8 @@ export type FrameTag = {
   name: string;
   start: number; // inclusive
   end: number; // inclusive
+  /** How a symbol plays this tag. Omitted means loop. */
+  mode?: SymbolPlayMode;
 };
 
 /**
@@ -205,7 +248,14 @@ export interface TimelineState {
     visible: boolean;
     locked: boolean;
     kind: TrackKind;
-    keyframes: Array<{ frame: number; blank: boolean; holdUntil: number }>;
+    symbolId?: string;
+    keyframes: Array<{
+      frame: number;
+      blank: boolean;
+      holdUntil: number;
+      tween?: { ease: TweenEase; active: boolean };
+    }>;
+    gotos?: Array<{ frame: number; target: GotoTarget; label: string }>;
     audio?: { assetId: string; startFrame: number; durationFrames: number };
     assetIds?: string[];
   }>;
@@ -315,7 +365,13 @@ export function cloneTracks(tracks: LayerTrack[]): LayerTrack[] {
     return {
       ...t,
       ...(fx ? { fx } : { fx: undefined }),
-      keyframes: t.keyframes.map((k) => ({ ...k })),
+      keyframes: t.keyframes.map((k) => ({
+        ...k,
+        ...(k.tween ? { tween: { ...k.tween } } : {}),
+      })),
+      ...(t.gotos?.length
+        ? { gotos: t.gotos.map((g) => ({ frame: g.frame, target: { ...g.target } })) }
+        : { gotos: undefined }),
     };
   });
 }
@@ -338,6 +394,23 @@ function retimeTagList<T extends { start: number; end: number }>(
       return { ...t, start, end };
     })
     .filter((t) => t.start <= t.end);
+}
+
+function assignGotos(track: { gotos?: GotoMarker[] }, gotos: GotoMarker[]): void {
+  const byFrame = new Map<number, GotoMarker>();
+  for (const marker of gotos) byFrame.set(marker.frame, marker);
+  const next = [...byFrame.values()].sort((a, b) => a.frame - b.frame);
+  track.gotos = next.length > 0 ? next : undefined;
+}
+
+function dropGotosInRange(track: { gotos?: GotoMarker[] }, start: number, end: number): void {
+  if (!track.gotos?.length) return;
+  assignGotos(
+    track,
+    track.gotos
+      .filter((g) => g.frame < start || g.frame > end)
+      .map((g) => ({ frame: g.frame, target: { ...g.target } })),
+  );
 }
 
 /** Content strings carry no layer metadata; kept for call-site symmetry. */
@@ -366,6 +439,8 @@ export class DocumentManager {
   private duration = DEFAULT_DURATION;
   private frameRate = DEFAULT_FRAME_RATE;
   private playing = false;
+  /** Fractional playhead while playing with Lock Time off. Timeline stays integer. */
+  private sampleFrame: number | null = null;
   private tags: FrameTag[] = [];
   private tagIdCounter = 1;
   /**
@@ -687,6 +762,24 @@ export class DocumentManager {
     return contentIdAtFrame(track, frame);
   }
 
+  /** Stored or tween-interpolated pose at a frame. */
+  private resolvedAt(track: LayerTrack, frame: number, encodeJson = true): ResolvedTrackContent {
+    return resolveTrackContentAtFrame(
+      track,
+      frame,
+      (id) => this.content.get(id) ?? "",
+      encodeJson,
+    );
+  }
+
+  /** Store a content string. Empty artwork reuses the shared blank id. */
+  private internContent(json: string): string {
+    if (!json) return EMPTY_CONTENT_ID;
+    const id = this.newContentId();
+    this.content.set(id, json);
+    return id;
+  }
+
   // ------------------------------------------------------------
   // Symbols — library, edit context, usage
   // ------------------------------------------------------------
@@ -887,6 +980,13 @@ export class DocumentManager {
         id: s.id,
         name: s.name,
         duration: s.duration,
+        tags: s.tags.map((t) => ({
+          id: t.id,
+          name: t.name,
+          start: t.start,
+          end: t.end,
+          ...(t.mode && t.mode !== "loop" ? { mode: t.mode } : {}),
+        })),
         usageCount: counts.get(s.id) ?? 0,
         thumbnail: symbolThumbnailUrl(s, this.symbolResolver),
         placeable: !editing || !this.symbolWouldCycle(editing, s.id),
@@ -1088,12 +1188,174 @@ export class DocumentManager {
     return { x, y };
   }
 
-  /** Elapsed frames into each layer's covering keyframe at the playhead. */
-  private layerElapsedMap(): Map<string, number> {
-    const out = new Map<string, number>();
+  /**
+   * Insert a symbol layer directly above `aboveLayerId` (top of the stack
+   * when that id is missing). `json` is the pose at `frame`; omit it to
+   * leave the frame blank for a floating selection to commit later.
+   */
+  placeSymbolOnNewLayer(opts: {
+    aboveLayerId: string | null;
+    name: string;
+    symbolId: string;
+    frame?: number;
+    json?: string;
+    holdUntil?: number;
+    /** When false, skip reload/publish (caller still has a floating selection). */
+    publish?: boolean;
+  }): string {
+    const id = generateLayerId();
+    const name = opts.name.trim().slice(0, 64) || "Symbol";
+    this.renderer.createLayer(id, name);
+    const index = opts.aboveLayerId
+      ? this.tracks.findIndex((t) => t.id === opts.aboveLayerId)
+      : this.tracks.length - 1;
+    const insertAt = index < 0 ? this.tracks.length : index + 1;
+    const frame = this.clampFrame(opts.frame ?? this.currentFrame);
+    const holdUntil = Math.max(
+      frame,
+      Math.min(this.duration - 1, Math.round(opts.holdUntil ?? frame)),
+    );
+    const contentId = opts.json ? this.internContent(opts.json) : EMPTY_CONTENT_ID;
+    const keyframes: Keyframe[] =
+      frame > 0
+        ? [
+            { frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 },
+            { frameIndex: frame, contentId, holdUntil },
+          ]
+        : [{ frameIndex: frame, contentId, holdUntil }];
+    const track: LayerTrack = {
+      id,
+      name,
+      visible: true,
+      locked: false,
+      kind: "symbol",
+      symbolId: opts.symbolId,
+      keyframes,
+    };
+    this.tracks.splice(insertAt, 0, track);
+    this.renderer.reorderLayers([STAGE_LAYER_ID, ...this.tracks.map((t) => t.id)]);
+    this.renderer.setActiveLayer(id);
+    stageSelectedStore.set(false);
+    this.updateLayerStoreFromTracks(id);
+    this.loadedContent.delete(id);
+    if (opts.publish !== false) {
+      this.reloadCurrentFrame();
+      this.publish();
+    }
+    return id;
+  }
+
+  /**
+   * Point a symbol layer at a different symbol: every keyframe pose and the
+   * layer's symbol id update together so existing tweens stay paired.
+   */
+  retargetSymbolLayer(layerId: string, symbolId: string): boolean {
+    const track = this.getTrack(layerId);
+    if (!track || !isSymbolTrack(track) || !this.symbols.has(symbolId)) return false;
+    if (track.symbolId === symbolId) return false;
+    const previousName = track.symbolId ? this.symbols.get(track.symbolId)?.name : undefined;
+    const nextName = this.symbols.get(symbolId)?.name;
+    track.symbolId = symbolId;
+    if (previousName && nextName && track.name === previousName) {
+      track.name = nextName;
+      this.renderer.setLayerName(layerId, nextName);
+    }
+    for (const kf of track.keyframes) {
+      if (kf.contentId === EMPTY_CONTENT_ID) continue;
+      const json = this.content.get(kf.contentId) ?? "";
+      const decoded = decodeContent(json);
+      if (decoded.instances.length === 0) continue;
+      const next = encodeContent(
+        decoded.map.length > 0 ? decoded.map : null,
+        decoded.instances.map((inst) => ({ ...inst, symbol: symbolId })),
+      );
+      if (!next || next === json) continue;
+      kf.contentId = this.internContent(next);
+    }
+    const nextSymbol = this.symbols.get(symbolId);
+    const lastChild = Math.max(0, (nextSymbol?.duration ?? 1) - 1);
+    if (track.gotos?.length) {
+      assignGotos(
+        track,
+        track.gotos.flatMap((g) => {
+          if (g.target.kind !== "frame") return [];
+          return [
+            {
+              frame: g.frame,
+              target: {
+                kind: "frame" as const,
+                frame: Math.max(0, Math.min(lastChild, g.target.frame)),
+              },
+            },
+          ];
+        }),
+      );
+    }
+    this.loadedContent.delete(layerId);
+    layerStore.update((s) => ({
+      ...s,
+      layers: s.layers.map((l) =>
+        l.id === layerId ? { ...l, kind: "symbol" as const, symbolId, name: track.name } : l,
+      ),
+    }));
+    this.publish();
+    return true;
+  }
+
+  /**
+   * Keep the initial child frame consistent across the contiguous non-blank
+   * appearance covering the playhead (default symbol start frame is once per run).
+   */
+  setSymbolRunFirstFrame(layerId: string, firstFrame: number): boolean {
+    const track = this.getTrack(layerId);
+    if (!track || !isSymbolTrack(track)) return false;
+    const covering = this.coveringKeyframe(track, this.currentFrame);
+    if (!covering || covering.contentId === EMPTY_CONTENT_ID) return false;
+    const symbol = track.symbolId ? this.symbols.get(track.symbolId) : undefined;
+    const clamped = Math.max(
+      0,
+      Math.min(Math.max(0, (symbol?.duration ?? 1) - 1), Math.round(firstFrame) || 0),
+    );
+    const kfs = track.keyframes;
+    const idx = kfs.indexOf(covering);
+    let startIdx = idx;
+    while (startIdx > 0) {
+      const prev = kfs[startIdx - 1]!;
+      const next = kfs[startIdx]!;
+      if (prev.contentId === EMPTY_CONTENT_ID || prev.holdUntil + 1 < next.frameIndex) break;
+      startIdx--;
+    }
+    let endIdx = idx;
+    while (endIdx + 1 < kfs.length) {
+      const curr = kfs[endIdx]!;
+      const next = kfs[endIdx + 1]!;
+      if (next.contentId === EMPTY_CONTENT_ID || curr.holdUntil + 1 < next.frameIndex) break;
+      endIdx++;
+    }
+    let changed = false;
+    for (let i = startIdx; i <= endIdx; i++) {
+      const kf = kfs[i]!;
+      const json = this.content.get(kf.contentId) ?? "";
+      const decoded = decodeContent(json);
+      if (decoded.instances.length === 0) continue;
+      const next = encodeContent(
+        decoded.map.length > 0 ? decoded.map : null,
+        decoded.instances.map((inst) => ({ ...inst, firstFrame: clamped })),
+      );
+      if (!next || next === json) continue;
+      kf.contentId = this.internContent(next);
+      changed = true;
+    }
+    if (changed) this.publish();
+    return changed;
+  }
+
+  /** Playback (elapsed + goto) of each layer at the frame being drawn. */
+  private layerPlaybackMap(): Map<string, SymbolPlayback> {
+    const frame = this.frameForDisplay();
+    const out = new Map<string, SymbolPlayback>();
     for (const track of this.tracks) {
-      const kf = this.coveringKeyframe(track, this.currentFrame);
-      out.set(track.id, kf ? this.currentFrame - kf.frameIndex : 0);
+      out.set(track.id, this.getLayerPlaybackAtFrame(track.id, frame));
     }
     return out;
   }
@@ -1126,7 +1388,14 @@ export class DocumentManager {
 
     const sourceTrack = this.tracks[sourceIndex];
     const targetTrack = this.tracks[sourceIndex - 1];
-    if (!isVectorTrack(sourceTrack) || !isVectorTrack(targetTrack)) return null;
+    if (
+      !isVectorTrack(sourceTrack) ||
+      !isVectorTrack(targetTrack) ||
+      isSymbolTrack(sourceTrack) ||
+      isSymbolTrack(targetTrack)
+    ) {
+      return null;
+    }
 
     const mergeCache = new Map<string, string>();
     const resolveMergedContentId = (srcId: string, tgtId: string): string => {
@@ -1241,14 +1510,17 @@ export class DocumentManager {
         existing.name = layer.name;
         existing.visible = layer.visible;
         existing.locked = layer.locked;
+        if (layer.kind === "symbol" && layer.symbolId) existing.symbolId = layer.symbolId;
         next.push(existing);
       } else {
+        const kind = trackKindFromLayer(layer.kind);
         next.push({
           id: layer.id,
           name: layer.name,
           visible: layer.visible,
           locked: layer.locked,
-          kind: trackKindFromLayer(layer.kind),
+          kind,
+          ...(kind === "symbol" && layer.symbolId ? { symbolId: layer.symbolId } : {}),
           keyframes: [{ frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 }],
         });
       }
@@ -1288,7 +1560,7 @@ export class DocumentManager {
   /** True when a track should participate in select hit-testing. */
   isTrackSelectable(layerId: string): boolean {
     const track = this.getTrack(layerId);
-    if (!track || track.locked || !isVectorTrack(track)) return false;
+    if (!track || track.locked || !isArtTrack(track)) return false;
     return this.isTrackEffectivelyVisible(track);
   }
 
@@ -1354,28 +1626,19 @@ export class DocumentManager {
   ): boolean {
     const publish = options.publish !== false;
     const track = this.getTrack(layerId);
-    if (!track || !isVectorTrack(track)) return false;
+    if (!track || !isArtTrack(track)) return false;
 
     const json = this.renderer.isLayerEmpty(layerId)
       ? ""
       : this.renderer.exportLayerJSON(layerId);
 
-    const covering = this.coveringKeyframe(track, this.currentFrame);
-    const visibleContentId = covering?.contentId ?? EMPTY_CONTENT_ID;
-    const currentJson = this.content.get(visibleContentId) ?? "";
-
-    if (json === currentJson) {
-      this.loadedContent.set(layerId, visibleContentId);
+    const resolved = this.resolvedAt(track, this.currentFrame);
+    if (json === resolved.json) {
+      this.loadedContent.set(layerId, resolved.contentKey);
       return false;
     }
 
-    let contentId: string;
-    if (json === "") {
-      contentId = EMPTY_CONTENT_ID;
-    } else {
-      contentId = this.newContentId();
-      this.content.set(contentId, json);
-    }
+    const contentId = this.internContent(json);
 
     this.placeKeyframe(track, this.currentFrame, contentId);
     this.loadedContent.set(layerId, contentId);
@@ -1504,10 +1767,8 @@ export class DocumentManager {
   /** Layer artwork JSON visible at `frame` (empty string when blank). */
   getLayerContentAtFrame(layerId: string, frame: number): string {
     const track = this.getTrack(layerId);
-    if (!track || !isVectorTrack(track)) return "";
-    const contentId = this.contentIdAt(track, this.clampFrame(frame));
-    if (contentId === EMPTY_CONTENT_ID) return "";
-    return this.content.get(contentId) ?? "";
+    if (!track || !isArtTrack(track)) return "";
+    return this.resolvedAt(track, this.clampFrame(frame)).json;
   }
 
   /**
@@ -1596,21 +1857,35 @@ export class DocumentManager {
 
     if (previous?.frameIndex === frame) {
       previous.contentId = contentId;
-      if (blank) previous.holdUntil = frame;
+      if (blank) {
+        previous.holdUntil = frame;
+        delete previous.tween;
+      }
       return;
     }
 
     let holdUntil = frame;
+    let inherited: KeyframeTween | undefined;
     if (previous) {
       // Tail of a split hold carries over to the new keyframe (unless blank).
-      if (!blank && previous.holdUntil > frame) holdUntil = previous.holdUntil;
+      // A tween split keeps easing on both halves while each still holds.
+      if (!blank && previous.holdUntil > frame) {
+        holdUntil = previous.holdUntil;
+        if (previous.tween && isSymbolTrack(track)) inherited = { ...previous.tween };
+      }
       const prevBlank = previous.contentId === EMPTY_CONTENT_ID;
       previous.holdUntil =
         autoHoldStore.get() && !prevBlank
           ? frame - 1
           : Math.min(previous.holdUntil, frame - 1);
+      if (previous.holdUntil <= previous.frameIndex) delete previous.tween;
     }
-    this.insertKeyframe(track, { frameIndex: frame, contentId, holdUntil });
+    this.insertKeyframe(track, {
+      frameIndex: frame,
+      contentId,
+      holdUntil,
+      ...(inherited ? { tween: inherited } : {}),
+    });
   }
 
   // ------------------------------------------------------------
@@ -1628,6 +1903,18 @@ export class DocumentManager {
     frame = this.clampFrame(frame);
 
     const previous = this.previousKeyframe(track, frame);
+    if (!blank && isSymbolTrack(track)) {
+      const covering = this.coveringKeyframe(track, frame);
+      if (covering && covering.frameIndex !== frame && covering.tween) {
+        const resolved = this.resolvedAt(track, frame);
+        if (resolved.tweened && resolved.json) {
+          this.placeKeyframe(track, frame, this.internContent(resolved.json));
+          if (frame === this.currentFrame) this.reloadCurrentFrame();
+          this.publish();
+          return true;
+        }
+      }
+    }
     const contentId = blank
       ? EMPTY_CONTENT_ID
       : previous?.contentId ?? EMPTY_CONTENT_ID;
@@ -1799,6 +2086,7 @@ export class DocumentManager {
 
     if (kf.holdUntil > kf.frameIndex) {
       kf.holdUntil = kf.frameIndex;
+      delete kf.tween;
     } else {
       const at = track.keyframes.indexOf(kf);
       const next = track.keyframes[at + 1];
@@ -1813,6 +2101,45 @@ export class DocumentManager {
   }
 
   /**
+   * Turn a classic tween on or off for the symbol keyframe covering `frame`.
+   * Enabling a one-frame keyframe extends its hold up to the next drawing
+   * so the tween has a span. Returns true when the track changed.
+   */
+  setKeyframeTween(layerId: string, frame: number, tween: KeyframeTween | null): boolean {
+    const track = this.getTrack(layerId);
+    if (!track || !isSymbolTrack(track)) return false;
+    const kf = this.coveringKeyframe(track, this.clampFrame(frame));
+    if (!kf || kf.contentId === EMPTY_CONTENT_ID) return false;
+
+    if (!tween) {
+      if (!kf.tween) return false;
+      delete kf.tween;
+      this.reloadCurrentFrame();
+      this.publish();
+      return true;
+    }
+
+    const next = track.keyframes.find(
+      (k) => k.frameIndex > kf.frameIndex && k.contentId !== EMPTY_CONTENT_ID,
+    );
+    const prevHold = kf.holdUntil;
+    if (kf.holdUntil <= kf.frameIndex && next) kf.holdUntil = next.frameIndex - 1;
+    if (kf.tween?.ease === tween.ease && kf.holdUntil === prevHold) return false;
+    kf.tween = { ease: tween.ease };
+    this.reloadCurrentFrame();
+    this.publish();
+    return true;
+  }
+
+  /** Tween on the keyframe covering `frame`, if one is stored. */
+  getCoveringTween(layerId: string, frame?: number): KeyframeTween | null {
+    const track = this.getTrack(layerId);
+    if (!track) return null;
+    const kf = this.coveringKeyframe(track, this.clampFrame(frame ?? this.currentFrame));
+    return kf?.tween ? { ease: kf.tween.ease } : null;
+  }
+
+  /**
    * Make frames start..end empty on this track, preserving everything
    * outside the range — deleting the middle of a hold punches a hole: the
    * head keeps its keyframe (hold snipped to start - 1) and the tail
@@ -1822,7 +2149,7 @@ export class DocumentManager {
   private cutFrameRange(track: LayerTrack, start: number, end: number): boolean {
     const kept: Keyframe[] = [];
     const tails: Keyframe[] = [];
-    let changed = false;
+    let changed = (track.gotos ?? []).some((g) => g.frame >= start && g.frame <= end);
 
     for (const kf of track.keyframes) {
       // Entirely outside the range (span ends before it or starts after it).
@@ -1839,7 +2166,12 @@ export class DocumentManager {
       }
       if (tailEnd > end) {
         // Hold reached past the range: re-create the tail after it.
-        tails.push({ frameIndex: end + 1, contentId: kf.contentId, holdUntil: tailEnd });
+        tails.push({
+          frameIndex: end + 1,
+          contentId: kf.contentId,
+          holdUntil: tailEnd,
+          ...(kf.tween ? { tween: { ...kf.tween } } : {}),
+        });
       }
     }
 
@@ -1847,6 +2179,7 @@ export class DocumentManager {
     track.keyframes = [...kept, ...tails].sort(
       (a, b) => a.frameIndex - b.frameIndex,
     );
+    dropGotosInRange(track, start, end);
     return true;
   }
 
@@ -1903,7 +2236,7 @@ export class DocumentManager {
 
     for (const layerId of layerIds) {
       const track = this.requireKeyframeTrack(layerId);
-      if (!track || !isVectorTrack(track)) continue;
+      if (!track || !isArtTrack(track)) continue;
       const segment = this.extractFrameRange(track, start, end);
       const usable = segment.filter((k) => k.contentId !== EMPTY_CONTENT_ID);
       if (usable.length === 0) continue;
@@ -1930,11 +2263,21 @@ export class DocumentManager {
         name: track.name,
         visible: true,
         locked: false,
-        kind: "vector",
+        kind: isSymbolTrack(track) ? "symbol" : "vector",
+        ...(isSymbolTrack(track) && track.symbolId ? { symbolId: track.symbolId } : {}),
+        ...(isSymbolTrack(track)
+          ? (() => {
+              const gotos = (track.gotos ?? [])
+                .filter((g) => g.frame >= start && g.frame <= end)
+                .map((g) => ({ frame: g.frame - start, target: { ...g.target } }));
+              return gotos.length > 0 ? { gotos } : {};
+            })()
+          : {}),
         keyframes: usable.map((k) => ({
           frameIndex: k.frameIndex - start,
           contentId: k.contentId,
           holdUntil: k.holdUntil - start,
+          ...(k.tween ? { tween: { ...k.tween } } : {}),
         })),
       });
     }
@@ -1974,15 +2317,23 @@ export class DocumentManager {
       if (track) this.cutFrameRange(track, start, end);
     }
 
-    const anchor = this.requireKeyframeTrack(anchorLayerId);
-    if (anchor && isVectorTrack(anchor)) {
-      const json = instanceContent(
-        { symbol: symbol.id, iid: newInstanceId(), mode: "loop", firstFrame: 0 },
-        origin,
-      );
-      this.writeLayerContentAtFrame(anchor.id, start, json, { publish: false });
-      this.extendKeyframeHoldThrough(anchor.id, start, end, { publish: false });
-    }
+    const json = instanceContent(
+      { symbol: symbol.id, iid: newInstanceId(), mode: "loop", firstFrame: 0 },
+      origin,
+    );
+    const above =
+      this.getTrack(anchorLayerId)?.id ??
+      layerIds[layerIds.length - 1] ??
+      null;
+    this.placeSymbolOnNewLayer({
+      aboveLayerId: above,
+      name: symbol.name,
+      symbolId: symbol.id,
+      frame: start,
+      json,
+      holdUntil: end,
+      publish: false,
+    });
 
     this.reloadCurrentFrame();
     this.publish();
@@ -1997,6 +2348,7 @@ export class DocumentManager {
         frameIndex: Math.max(kf.frameIndex, start),
         contentId: kf.contentId,
         holdUntil: Math.min(kf.holdUntil, end),
+        ...(kf.tween ? { tween: { ...kf.tween } } : {}),
       });
     }
     return segment;
@@ -2017,6 +2369,9 @@ export class DocumentManager {
 
     const segment = this.extractFrameRange(track, start, end);
     if (segment.length === 0) return false;
+    const moving = (track.gotos ?? [])
+      .filter((g) => g.frame >= start && g.frame <= end)
+      .map((g) => ({ frame: g.frame, target: { ...g.target } }));
 
     this.cutFrameRange(track, start, end);
 
@@ -2033,8 +2388,16 @@ export class DocumentManager {
         frameIndex: Math.max(0, from),
         contentId: kf.contentId,
         holdUntil: Math.min(this.duration - 1, to),
+        ...(kf.tween ? { tween: { ...kf.tween } } : {}),
       });
     }
+    const last = this.duration - 1;
+    const shifted = moving.flatMap((g) => {
+      const frame = g.frame + delta;
+      if (frame < 0 || frame > last) return [];
+      return [{ frame, target: g.target }];
+    });
+    assignGotos(track, [...(track.gotos ?? []), ...shifted]);
 
     this.reloadCurrentFrame();
     this.publish();
@@ -2063,6 +2426,9 @@ export class DocumentManager {
 
     const segment = this.extractFrameRange(track, start, end);
     if (segment.length === 0) return null;
+    const copies = (track.gotos ?? [])
+      .filter((g) => g.frame >= start && g.frame <= end)
+      .map((g) => ({ frame: g.frame + (dest - start), target: { ...g.target } }));
 
     this.cutDestinationForDuplicate(track, dest, destEnd, start, end);
 
@@ -2075,8 +2441,11 @@ export class DocumentManager {
         frameIndex: Math.max(0, from),
         contentId: this.cloneContentId(kf.contentId),
         holdUntil: Math.min(this.duration - 1, to),
+        ...(kf.tween ? { tween: { ...kf.tween } } : {}),
       });
     }
+    const kept = (track.gotos ?? []).filter((g) => g.frame < dest || g.frame > destEnd);
+    assignGotos(track, [...kept, ...copies]);
 
     this.reloadCurrentFrame();
     this.publish();
@@ -2120,18 +2489,30 @@ export class DocumentManager {
 
     const segment = this.extractFrameRange(track, start, end);
     if (segment.length === 0) return false;
+    const mirrored = (track.gotos ?? [])
+      .filter((g) => g.frame >= start && g.frame <= end)
+      .map((g) => ({ frame: start + end - g.frame, target: { ...g.target } }));
 
     this.cutFrameRange(track, start, end);
 
     for (const kf of segment) {
       const from = kf.frameIndex;
       const to = kf.holdUntil;
+      const flipped: TweenEase =
+        kf.tween?.ease === "ease-in"
+          ? "ease-out"
+          : kf.tween?.ease === "ease-out"
+            ? "ease-in"
+            : kf.tween?.ease ?? "linear";
+      const tween: KeyframeTween | undefined = kf.tween ? { ease: flipped } : undefined;
       this.insertKeyframe(track, {
         frameIndex: start + end - to,
         contentId: kf.contentId,
         holdUntil: start + end - from,
+        ...(tween ? { tween } : {}),
       });
     }
+    assignGotos(track, [...(track.gotos ?? []), ...mirrored]);
 
     this.reloadCurrentFrame();
     this.publish();
@@ -2154,6 +2535,12 @@ export class DocumentManager {
       track.keyframes = track.keyframes.filter((k) => k.frameIndex < next);
       for (const k of track.keyframes) {
         k.holdUntil = Math.min(k.holdUntil, next - 1);
+      }
+      if (track.gotos?.length) {
+        assignGotos(
+          track,
+          track.gotos.filter((g) => g.frame < next),
+        );
       }
     }
     this.duration = next;
@@ -2194,6 +2581,61 @@ export class DocumentManager {
     this.tags = cloneTags(this.tags);
     this.publish();
     return true;
+  }
+
+  setFrameTagMode(id: string, mode: SymbolPlayMode): boolean {
+    if (!isSymbolPlayMode(mode)) return false;
+    const tag = this.tags.find((t) => t.id === id);
+    if (!tag || (tag.mode ?? "loop") === mode) return false;
+    if (mode === "loop") delete tag.mode;
+    else tag.mode = mode;
+    this.tags = cloneTags(this.tags);
+    this.publish();
+    return true;
+  }
+
+  setGotoMarker(layerId: string, frame: number, target: GotoTarget | null): boolean {
+    const track = this.getTrack(layerId);
+    if (!track || !isSymbolTrack(track)) return false;
+    frame = this.clampFrame(frame);
+    const rest = (track.gotos ?? []).filter((g) => g.frame !== frame);
+    if (!target) {
+      if (rest.length === (track.gotos ?? []).length) return false;
+      assignGotos(track, rest);
+    } else {
+      const symbol = track.symbolId ? this.symbols.get(track.symbolId) : undefined;
+      let stored: GotoTarget;
+      if (target.kind === "tag") {
+        if (!symbol?.tags.some((t) => t.id === target.tagId)) return false;
+        stored = { kind: "tag", tagId: target.tagId };
+      } else {
+        const last = Math.max(0, (symbol?.duration ?? 1) - 1);
+        stored = {
+          kind: "frame",
+          frame: Math.max(0, Math.min(last, Math.round(target.frame) || 0)),
+        };
+      }
+      assignGotos(track, [...rest, { frame, target: stored }]);
+    }
+    this.reloadCurrentFrame();
+    this.publish();
+    return true;
+  }
+
+  getLayerPlaybackAtFrame(layerId: string, frame: number): SymbolPlayback {
+    const track = this.getTrack(layerId);
+    if (!track) return { elapsed: 0 };
+    if (isSymbolTrack(track)) return resolveTrackPlaybackAtFrame(track, frame);
+    const covering = this.coveringKeyframe(track, Math.floor(frame));
+    const start = covering?.frameIndex ?? Math.floor(frame);
+    return { elapsed: Math.max(0, frame - start) };
+  }
+
+  private gotoLabel(track: LayerTrack, marker: GotoMarker): string {
+    const target = marker.target;
+    if (target.kind === "frame") return `Frame ${target.frame + 1}`;
+    const symbol = track.symbolId ? this.symbols.get(track.symbolId) : undefined;
+    return symbol?.tags.find((t) => t.id === target.tagId)?.name ?? "Tag";
   }
 
   removeFrameTag(id: string): boolean {
@@ -2327,9 +2769,20 @@ export class DocumentManager {
           frameIndex: start,
           contentId: kf.contentId,
           holdUntil: end,
+          ...(kf.tween && kf.contentId !== EMPTY_CONTENT_ID
+            ? { tween: { ...kf.tween } }
+            : {}),
         });
       }
       track.keyframes = remapped;
+      if (track.gotos?.length) {
+        const byFrame = new Map<number, GotoMarker>();
+        for (const g of track.gotos) {
+          const frame = Math.max(0, Math.min(newDuration - 1, Math.round(g.frame * ratio)));
+          byFrame.set(frame, { frame, target: { ...g.target } });
+        }
+        assignGotos(track, [...byFrame.values()]);
+      }
     }
   }
 
@@ -2374,7 +2827,26 @@ export class DocumentManager {
       this.reloadCurrentFrame();
     }
     this.playing = playing;
-    this.publish();
+    if (!playing && this.sampleFrame != null) {
+      this.sampleFrame = null;
+      this.reloadCurrentFrame();
+    }
+    this.publishView();
+  }
+
+  /**
+   * Sub-frame pose while playing with Lock Time off. `null` snaps back to
+   * the integer playhead. Does not move the timeline.
+   */
+  previewPlayback(frame: number | null): void {
+    if (frame === null || !this.playing || realTimeLockStore.get()) {
+      if (this.sampleFrame == null) return;
+      this.sampleFrame = null;
+      if (this.playing) this.reloadCurrentFrame();
+      return;
+    }
+    this.sampleFrame = frame;
+    this.reloadCurrentFrame();
   }
 
   isAutoHoldEnabled(): boolean {
@@ -2457,15 +2929,15 @@ export class DocumentManager {
           solo,
         );
         if (!emfSet.has(track.id)) {
-          const contentId = this.contentIdAt(track, this.currentFrame);
-          const changed = this.loadedContent.get(track.id) !== contentId;
-          if (changed) this.loadedContent.set(track.id, contentId);
+          const resolved = this.resolvedAt(track, this.frameForDisplay());
+          const changed = this.loadedContent.get(track.id) !== resolved.contentKey;
+          if (changed) this.loadedContent.set(track.id, resolved.contentKey);
           return {
             id: track.id,
             name: track.name,
             visible: effective,
             fx: track.fx,
-            json: changed ? this.content.get(contentId) ?? "" : undefined,
+            json: changed ? resolved.json : undefined,
           };
         }
         this.loadedContent.set(track.id, EMF_LOADED_SENTINEL);
@@ -2551,16 +3023,27 @@ export class DocumentManager {
       return;
     }
 
+    const contentOf = (id: string) => this.content.get(id) ?? "";
     const collectGhost = (direction: -1 | 1, color: string) => {
       // tracks are bottom→top; keep that order for composite ghosts.
       const jsons: string[] = [];
       for (const track of tracks) {
-        const kf = nearestKeyframe(track, direction);
-        if (!kf) continue;
-        const ghostJson = this.content.get(kf.contentId);
+        const covering = this.coveringKeyframe(track, this.currentFrame);
+        const inTween = !!covering && tweenIsActive(track, covering, contentOf);
+        let ghostJson = "";
+        let currentJson = "";
+        if (inTween) {
+          const neighbor = this.currentFrame + direction;
+          if (neighbor < 0 || neighbor >= this.duration) continue;
+          ghostJson = this.resolvedAt(track, neighbor).json;
+          currentJson = this.resolvedAt(track, this.currentFrame).json;
+        } else {
+          const kf = nearestKeyframe(track, direction);
+          if (!kf) continue;
+          ghostJson = this.content.get(kf.contentId) ?? "";
+          currentJson = this.content.get(this.contentIdAt(track, this.currentFrame)) ?? "";
+        }
         if (!ghostJson) continue;
-        const currentJson =
-          this.content.get(this.contentIdAt(track, this.currentFrame)) ?? "";
         // Identical stored art is useless as onion while the layer still
         // matches the store; once live Paper diverges, show it as reference.
         if (ghostJson === currentJson && !this.renderer.isLayerDirty(track.id)) {
@@ -2624,8 +3107,12 @@ export class DocumentManager {
    * are free). Assumes pending edits were already committed (all edit paths
    * end in a history snapshot, which commits).
    */
-  gotoFrame(frame: number): void {
+  gotoFrame(frame: number, sampleFrame: number | null = null): void {
     this.currentFrame = this.clampFrame(frame);
+    this.sampleFrame =
+      sampleFrame != null && this.playing && !realTimeLockStore.get()
+        ? sampleFrame
+        : null;
     this.reloadCurrentFrame();
     // Playhead-only: keep canvas + onion + timeline UI in sync without a
     // full document color rescan or tracks clone (scrub/playback hot path).
@@ -2642,6 +3129,14 @@ export class DocumentManager {
     this.reloadCurrentFrame();
   }
 
+  /** Integer playhead, or the in-between sample when tweens play at display rate. */
+  private frameForDisplay(): number {
+    if (this.sampleFrame != null && this.playing && !realTimeLockStore.get()) {
+      return this.sampleFrame;
+    }
+    return this.currentFrame;
+  }
+
   private reloadCurrentFrame(): void {
     const activeLayerId =
       this.renderer.getActiveLayerId() ?? this.tracks[this.tracks.length - 1]?.id;
@@ -2649,7 +3144,7 @@ export class DocumentManager {
 
     // Symbol instances resolve their frame from how far the playhead is into
     // the covering keyframe. Must be set before any (re)import below.
-    this.renderer.setLayerElapsed(this.layerElapsedMap());
+    this.renderer.setLayerPlayback(this.layerPlaybackMap());
     this.renderer.setTimelineTime(this.currentFrame, this.frameRate);
     const changedIds = new Set<string>();
 
@@ -2658,7 +3153,11 @@ export class DocumentManager {
     // any live selection) intact.
     const solo = layerStore.get().soloLayerId;
     const layerById = new Map(layerStore.get().layers.map((l) => [l.id, l]));
-    const withEffective = (track: LayerTrack, json: string | undefined) => ({
+    const withEffective = (
+      track: LayerTrack,
+      json: string | undefined,
+      instances?: PlacedInstance[],
+    ) => ({
       id: track.id,
       name: track.name,
       visible: isLayerEffectivelyVisible(
@@ -2671,6 +3170,7 @@ export class DocumentManager {
       ),
       fx: track.fx,
       json,
+      instances,
     });
 
     if (this.editMultipleFrames && this.emfRange) {
@@ -2691,15 +3191,16 @@ export class DocumentManager {
           if (emfSet.has(track.id)) {
             return withEffective(track, undefined);
           }
-          const contentId = this.contentIdAt(track, this.currentFrame);
-          const changed = this.loadedContent.get(track.id) !== contentId;
+          const resolved = this.resolvedAt(track, this.frameForDisplay(), false);
+          const changed = this.loadedContent.get(track.id) !== resolved.contentKey;
           if (changed) {
-            this.loadedContent.set(track.id, contentId);
+            this.loadedContent.set(track.id, resolved.contentKey);
             changedIds.add(track.id);
           }
           return withEffective(
             track,
-            changed ? this.content.get(contentId) ?? "" : undefined,
+            changed && !resolved.instance ? resolved.json : undefined,
+            changed && resolved.instance ? [resolved.instance] : undefined,
           );
         }),
         activeLayerId ?? STAGE_LAYER_ID,
@@ -2716,15 +3217,16 @@ export class DocumentManager {
 
     this.renderer.restoreLayersSnapshot(
       this.tracks.map((track) => {
-        const contentId = this.contentIdAt(track, this.currentFrame);
-        const changed = this.loadedContent.get(track.id) !== contentId;
+        const resolved = this.resolvedAt(track, this.frameForDisplay(), false);
+        const changed = this.loadedContent.get(track.id) !== resolved.contentKey;
         if (changed) {
-          this.loadedContent.set(track.id, contentId);
+          this.loadedContent.set(track.id, resolved.contentKey);
           changedIds.add(track.id);
         }
         return withEffective(
           track,
-          changed ? this.content.get(contentId) ?? "" : undefined,
+          changed && !resolved.instance ? resolved.json : undefined,
+          changed && resolved.instance ? [resolved.instance] : undefined,
         );
       }),
       activeLayerId ?? STAGE_LAYER_ID,
@@ -2747,7 +3249,7 @@ export class DocumentManager {
 
   /** Symbol artwork changed (edit / swap): re-resolve every placed instance. */
   rehydrateInstances(): void {
-    this.renderer.setLayerElapsed(this.layerElapsedMap());
+    this.renderer.setLayerPlayback(this.layerPlaybackMap());
     this.renderer.invalidateContentCache();
   }
 
@@ -2853,6 +3355,7 @@ export class DocumentManager {
         visible: t.visible,
         locked: t.locked,
         kind: layerKindFromTrack(t.kind),
+        ...(t.symbolId ? { symbolId: t.symbolId } : {}),
         fxCount: enabledFxCount(t.fx),
       })),
     ];
@@ -2976,6 +3479,7 @@ export class DocumentManager {
         const kf = track.keyframes[i];
         if (kf.contentId === EMPTY_CONTENT_ID) {
           kf.holdUntil = kf.frameIndex;
+          delete kf.tween;
           continue;
         }
         const spanEnd =
@@ -2984,7 +3488,33 @@ export class DocumentManager {
         kf.holdUntil = Number.isFinite(hold)
           ? Math.max(kf.frameIndex, Math.min(hold, spanEnd))
           : spanEnd;
+        const tween = normalizeKeyframeTween(kf.tween);
+        if (tween) kf.tween = tween;
+        else delete kf.tween;
       }
+      if (track.kind === "symbol") {
+        assignGotos(track, normalizeGotos(track.gotos, this.duration));
+      } else {
+        delete track.gotos;
+      }
+    }
+    const putContent = (json: string) => this.internContent(json);
+    const symbolName = (symbolId: string) => this.symbols.get(symbolId)?.name ?? "Symbol";
+    this.tracks = migrateTracksToSymbolLayers(
+      this.tracks,
+      (id) => this.content.get(id) ?? "",
+      putContent,
+      generateLayerId,
+      symbolName,
+    );
+    for (const sym of this.symbols.values()) {
+      sym.tracks = migrateTracksToSymbolLayers(
+        sym.tracks,
+        (id) => this.content.get(id) ?? "",
+        putContent,
+        generateLayerId,
+        symbolName,
+      );
     }
     this.frameRate = Math.max(1, Math.min(60, Math.round(doc.frameRate)));
     this.currentFrame = 0;
@@ -3288,7 +3818,8 @@ export class DocumentManager {
       start = Math.max(0, Math.min(last, start));
       end = Math.max(0, Math.min(last, end));
       if (start > end) continue;
-      out.push({ id, name, start, end });
+      const mode = isSymbolPlayMode(item.mode) && item.mode !== "loop" ? item.mode : undefined;
+      out.push({ id, name, start, end, ...(mode ? { mode } : {}) });
     }
     return out;
   }
@@ -3301,11 +3832,29 @@ export class DocumentManager {
         visible: t.visible,
         locked: t.locked,
         kind: trackKind(t),
+        ...(t.symbolId ? { symbolId: t.symbolId } : {}),
         keyframes: t.keyframes.map((k) => ({
           frame: k.frameIndex,
           blank: k.contentId === EMPTY_CONTENT_ID,
           holdUntil: k.holdUntil,
+          ...(k.tween
+            ? {
+                tween: {
+                  ease: k.tween.ease,
+                  active: tweenIsActive(t, k, (id) => this.content.get(id) ?? ""),
+                },
+              }
+            : {}),
         })),
+        ...(t.gotos?.length
+          ? {
+              gotos: t.gotos.map((g) => ({
+                frame: g.frame,
+                target: { ...g.target },
+                label: this.gotoLabel(t, g),
+              })),
+            }
+          : {}),
         ...(trackKind(t) === "audio" && t.audio
           ? {
               audio: {
@@ -3345,6 +3894,12 @@ export class DocumentManager {
     });
   }
 
+  /** Onion skin and timeline snapshot, without a document-wide scan. */
+  private publishView(): void {
+    this.updateOnionSkin();
+    timelineStore.set(this.timelineSnapshot());
+  }
+
   /**
    * Every document mutation funnels through here. The view-facing part
    * (onion ghosts, timeline snapshot) runs now so the stage and timeline
@@ -3353,8 +3908,7 @@ export class DocumentManager {
    * gesture can publish several times and those scans walk every keyframe.
    */
   private publish(): void {
-    this.updateOnionSkin();
-    timelineStore.set(this.timelineSnapshot());
+    this.publishView();
     scheduler.defer("document-scan", this.runDocumentScan);
   }
 

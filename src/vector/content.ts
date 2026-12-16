@@ -13,6 +13,8 @@ export interface PlacedInstance extends SymbolInstanceData {
   matrix: Affine;
   /** Transform origin in symbol-local pixels. */
   pivot: Px;
+  /** Group opacity in [0, 1]. Omitted when fully opaque. */
+  opacity?: number;
 }
 
 export interface VectorContent {
@@ -77,7 +79,8 @@ export function normalizePlacedInstance(raw: unknown): PlacedInstance | null {
   if (m.some((v) => !Number.isFinite(v))) return null;
   const pv = Array.isArray(d.pivot) && d.pivot.length === 2 ? d.pivot.map(Number) : [0, 0];
   const firstFrame = Math.round(Number(d.firstFrame));
-  return {
+  const opacity = Number(d.opacity);
+  const inst: PlacedInstance = {
     symbol: d.symbol,
     iid: typeof d.iid === "string" && d.iid ? d.iid : `i${Math.random().toString(36).slice(2, 10)}`,
     mode: isPlayMode(d.mode) ? d.mode : "loop",
@@ -85,6 +88,10 @@ export function normalizePlacedInstance(raw: unknown): PlacedInstance | null {
     matrix: [m[0], m[1], m[2], m[3], m[4], m[5]],
     pivot: { x: Number.isFinite(pv[0]) ? pv[0] : 0, y: Number.isFinite(pv[1]) ? pv[1] : 0 },
   };
+  if (Number.isFinite(opacity) && opacity < 1) {
+    inst.opacity = Math.max(0, opacity);
+  }
+  return inst;
 }
 
 export function cloneInstance(inst: PlacedInstance): PlacedInstance {
@@ -103,14 +110,20 @@ export function isImageContent(json: string): boolean {
 export function encodeContent(map: Uint8Array | null, instances: readonly PlacedInstance[]): string {
   const hasMap = !!map && map.length > 0;
   if (!hasMap && instances.length === 0) return "";
-  const inst = instances.map((i) => ({
-    symbol: i.symbol,
-    iid: i.iid,
-    mode: i.mode,
-    firstFrame: i.firstFrame,
-    matrix: i.matrix.map((v) => Math.round(v * 1e4) / 1e4),
-    pivot: [Math.round(i.pivot.x * 100) / 100, Math.round(i.pivot.y * 100) / 100],
-  }));
+  const inst = instances.map((i) => {
+    const opacity = i.opacity;
+    return {
+      symbol: i.symbol,
+      iid: i.iid,
+      mode: i.mode,
+      firstFrame: i.firstFrame,
+      matrix: i.matrix.map((v) => Math.round(v * 1e4) / 1e4),
+      pivot: [Math.round(i.pivot.x * 100) / 100, Math.round(i.pivot.y * 100) / 100],
+      ...(opacity !== undefined && opacity < 1
+        ? { opacity: Math.round(Math.max(0, Math.min(1, opacity)) * 1000) / 1000 }
+        : {}),
+    };
+  });
   return JSON.stringify({ v: 4, map: hasMap ? bytesToBase64(map) : "", instances: inst });
 }
 
@@ -247,6 +260,9 @@ export class ContentCache {
       }
     }
     const entry = { layer, content };
+    // Instance-only wrappers (tween samples) have no vector map. Caching them
+    // would evict decoded VectorLayers once the cap fills during playback.
+    if (!layer) return entry;
     if (this.layers.size >= this.max) {
       const oldest = this.layers.keys().next().value;
       if (oldest !== undefined) {

@@ -12,6 +12,7 @@ export type TimelineSpanKeyframe = {
   frame: number;
   blank: boolean;
   holdUntil: number;
+  tween?: { ease: "linear" | "ease-in" | "ease-out" | "ease-in-out"; active: boolean };
 };
 
 export type ReverseMarker =

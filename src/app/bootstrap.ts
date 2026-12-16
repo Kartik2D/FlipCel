@@ -393,6 +393,7 @@ class App {
     this.selectionController.setEnterInstanceCallback((instance, worldMatrix, layerId) => {
       void this.enterSymbol(instance.symbol, { instance, worldMatrix, layerId });
     });
+    this.selectionController.setAfterDuplicateCallback(() => this.rehomeDuplicatedSymbols());
     this.selectionController.setActivateLayerCallback((layerId) =>
       this.activateLayerFromSelect(layerId),
     );
@@ -501,8 +502,8 @@ class App {
       "symbol-instance-popup",
     ) as FlipCelSymbolInstancePopup;
     this.symbolInstancePopup.addEventListener("instance-playback-change", (e: Event) => {
-      const { mode, firstFrame } = (e as CustomEvent<InstancePlaybackDetail>).detail;
-      this.updateSelectedInstance({ mode, firstFrame });
+      const { firstFrame } = (e as CustomEvent<InstancePlaybackDetail>).detail;
+      this.updateSelectedInstance({ firstFrame });
     });
     this.symbolInstancePopup.addEventListener("instance-swap", (e: Event) => {
       const { symbolId } = (e as CustomEvent<{ symbolId: string }>).detail;
@@ -518,6 +519,10 @@ class App {
           layerId: sel.part.layerId,
         });
       }
+    });
+    this.symbolInstancePopup.addEventListener("instance-opacity-change", (e: Event) => {
+      const { opacity, commit } = (e as CustomEvent<{ opacity: number; commit: boolean }>).detail;
+      this.updateSelectedInstance({ opacity }, commit);
     });
     this.symbolInstancePopup.addEventListener("instance-reset-pivot", () => {
       if (!this.selectedInstance() || !this.renderer.resetInstancePivot()) return;
@@ -592,7 +597,18 @@ class App {
       const layerId = this.renderer.getActiveLayerId();
       if (!layerId) return;
       this.selectionController.placeSelection();
-      if (!pasteClipboardOntoLayer(this.renderer, layerId)) return;
+      if (
+        !pasteClipboardOntoLayer(this.renderer, layerId, (inst) =>
+          this.documentManager.placeSymbolOnNewLayer({
+            aboveLayerId: layerId,
+            name: this.documentManager.getSymbol(inst.symbol)?.name ?? "Symbol",
+            symbolId: inst.symbol,
+            publish: false,
+          }),
+        )
+      ) {
+        return;
+      }
       this.selectionController.markSelectionAsModified();
       this.requestRedraw();
     });
@@ -828,11 +844,16 @@ class App {
       onEditMultipleFramesToggle: (enabled, layerIds, layerId, start, end) =>
         this.onEditMultipleFramesToggle(enabled, layerIds, layerId, start, end),
       onKeyframeHoldToggle: (layerId, frame) => this.onKeyframeHoldToggle(layerId, frame),
+      onKeyframeTweenSet: (layerId, frame, tween) =>
+        this.timelineSession.onKeyframeTweenSet(layerId, frame, tween),
       onTagAdd: (start, end) => this.timelineSession.onTagAdd(start, end),
       onTagRename: (id, name) => this.timelineSession.onTagRename(id, name),
       onTagRemove: (id) => this.timelineSession.onTagRemove(id),
       onTagResize: (id, start, end) =>
         this.timelineSession.onTagResize(id, start, end),
+      onTagModeChange: (id, mode) => this.timelineSession.onTagModeChange(id, mode),
+      onGotoMarkerSet: (layerId, frame, target) =>
+        this.timelineSession.onGotoMarkerSet(layerId, frame, target),
       onDurationSet: (frames) => {
         if (this.documentManager.setDuration(frames)) {
           this.historyManager.snapshot();
@@ -1004,8 +1025,8 @@ class App {
    * or something is dirty — an idle app runs no frames at all.
    */
   private startFrameLoop() {
-    scheduler.onFrame((dt) => {
-      this.stepPlayback(dt * 1000);
+    scheduler.onFrame((dt, nowMs) => {
+      this.stepPlayback(nowMs);
       const cameraMoved = this.camera.stepLerp(dt);
       if (cameraMoved) this.cameraChanged();
       return cameraMoved || this.documentManager.isPlaying();
@@ -2035,9 +2056,9 @@ class App {
       symbolId: symbol.id,
       symbolName: symbol.name,
       duration: symbol.duration,
-      tags: symbol.tags.map((t) => ({ ...t })),
-      mode: data.mode,
+      tags: symbol.tags.map((t) => ({ id: t.id, name: t.name, start: t.start, end: t.end })),
       firstFrame: data.firstFrame,
+      opacity: data.opacity ?? 1,
       swapCandidates,
     };
   }
@@ -2051,12 +2072,18 @@ class App {
 
   /** Apply a playback / swap change to the selected instance and record it. */
   private updateSelectedInstance(
-    patch: Partial<{ symbol: string; mode: SymbolPlayMode; firstFrame: number }>,
+    patch: Partial<{ symbol: string; mode: SymbolPlayMode; firstFrame: number; opacity: number }>,
+    recordHistory = true,
   ): void {
-    if (!this.selectedInstance()) return;
+    const selected = this.selectedInstance();
+    if (!selected) return;
+    if (patch.symbol) this.documentManager.retargetSymbolLayer(selected.part.layerId, patch.symbol);
+    if (patch.firstFrame !== undefined) {
+      this.documentManager.setSymbolRunFirstFrame(selected.part.layerId, patch.firstFrame);
+    }
     if (!this.renderer.updateSelectedInstances(patch)) return;
     this.selectionController.markSelectionAsModified();
-    this.historyManager.snapshot();
+    if (recordHistory) this.historyManager.snapshot();
     const sel = this.selectedInstance();
     const model = sel ? this.instancePopupModel(sel.instance) : null;
     if (model) this.symbolInstancePopup.setModel(model);
@@ -2096,10 +2123,15 @@ class App {
       via = {
         layerId,
         instanceIid: instance.instance.iid,
-        childFrame: childFrameFor(
-          instance.instance,
-          this.renderer.getLayerElapsed(layerId),
-          symbol.duration,
+        childFrame: Math.floor(
+          childFrameFor(
+            instance.instance,
+            this.documentManager.getLayerPlaybackAtFrame(
+              layerId,
+              this.documentManager.getCurrentFrame(),
+            ),
+            symbol,
+          ),
         ),
         worldMatrix: [...instance.worldMatrix],
       };
@@ -2151,6 +2183,18 @@ class App {
     if (toDepth === undefined) this.documentManager.exitSymbol();
     else this.documentManager.exitSymbolTo(toDepth);
     this.requestRedraw();
+  }
+
+  /** A duplicated symbol instance gets its own symbol layer instead of sharing one. */
+  private rehomeDuplicatedSymbols(): void {
+    this.renderer.rehomeSymbolSelection((inst, fromLayerId) =>
+      this.documentManager.placeSymbolOnNewLayer({
+        aboveLayerId: fromLayerId,
+        name: this.documentManager.getSymbol(inst.symbol)?.name ?? "Symbol",
+        symbolId: inst.symbol,
+        publish: false,
+      }),
+    );
   }
 
   /** Quick option: lift the current selection onto a brand-new layer above it. */
@@ -2445,8 +2489,8 @@ class App {
   // Timeline / Animation Handlers (delegated to TimelineSession)
   // ============================================================
 
-  private stepPlayback(dtMs: number) {
-    this.timelineSession.stepPlayback(dtMs);
+  private stepPlayback(nowMs: number) {
+    this.timelineSession.stepPlayback(nowMs);
   }
 
   private onTimelineFrameSelect(

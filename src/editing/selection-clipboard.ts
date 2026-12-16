@@ -6,7 +6,7 @@
 import { Store } from "../state";
 import type { StageRenderer } from "../render/stage-renderer";
 import { VectorLayer } from "../vector/kernel";
-import { decodeContent, encodeLayerContent } from "../vector/content";
+import { decodeContent, encodeLayerContent, type PlacedInstance } from "../vector/content";
 import { newInstanceId } from "../document/symbols";
 
 let clipboard: string[] = [];
@@ -41,19 +41,34 @@ export function setSelectionClipboardFromSelection(renderer: StageRenderer): boo
  * Float the clipboard content as a new selection on `layerId`.
  * Returns false when the clipboard is empty.
  */
-export function pasteClipboardOntoLayer(renderer: StageRenderer, layerId: string): boolean {
+export function pasteClipboardOntoLayer(
+  renderer: StageRenderer,
+  layerId: string,
+  placeSymbol?: (inst: PlacedInstance) => string | null,
+): boolean {
   if (clipboard.length === 0) return false;
   let any = false;
   for (const json of clipboard) {
     const content = decodeContent(json);
-    const art = content.map.length > 0 ? VectorLayer.fromBytes(content.map) : new VectorLayer();
     const instances = content.instances.map((i) => ({ ...i, iid: newInstanceId() }));
-    if (art.isEmpty() && instances.length === 0) {
+    const art = content.map.length > 0 ? VectorLayer.fromBytes(content.map) : new VectorLayer();
+    if (!art.isEmpty()) {
+      renderer.liftContent(layerId, art, placeSymbol ? [] : instances);
+      any = true;
+    } else {
       art.free();
-      continue;
     }
-    renderer.liftContent(layerId, art, instances);
-    any = true;
+    if (placeSymbol) {
+      for (const inst of instances) {
+        const id = placeSymbol(inst);
+        if (!id) continue;
+        renderer.liftContent(id, new VectorLayer(), [inst]);
+        any = true;
+      }
+    } else if (art.isEmpty() && instances.length > 0) {
+      renderer.liftContent(layerId, new VectorLayer(), instances);
+      any = true;
+    }
   }
   return any;
 }

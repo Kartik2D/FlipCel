@@ -186,9 +186,16 @@ function rasterizeFrame(
   for (const layerId of trackIds) {
     const json = documentManager.getLayerContentAtFrame(layerId, frame);
     if (!json || isImageContent(json)) continue;
-    const start = documentManager.getCoveringKeyframeFrame(layerId, frame) ?? frame;
     const fx = documentManager.getLayerFx(layerId);
-    renderer.drawContentWithFx(ctx, json, [1, 0, 0, 1, 0, 0], frame - start, fx, time, frame);
+    renderer.drawContentWithFx(
+      ctx,
+      json,
+      [1, 0, 0, 1, 0, 0],
+      documentManager.getLayerPlaybackAtFrame(layerId, frame),
+      fx,
+      time,
+      frame,
+    );
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   return out;

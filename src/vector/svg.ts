@@ -5,7 +5,12 @@ import { applyAffine, mulAffine, type Affine, type Ring } from "./kernel";
 import type { VectorLayer } from "./kernel";
 import type { Palette } from "./palette";
 import { contentCache } from "./content";
-import { childFrameFor, resolveSymbolFrame, type SymbolResolver } from "../document/symbols";
+import {
+  childFrameFor,
+  resolveSymbolFrame,
+  type SymbolPlayback,
+  type SymbolResolver,
+} from "../document/symbols";
 
 const MAX_DEPTH = 8;
 
@@ -50,14 +55,14 @@ export function layerToSvgPaths(layer: VectorLayer, palette: Palette, xf: Affine
 
 /**
  * `<path>` elements for a content string, recursing into symbol instances.
- * `elapsed` is the frames since the owning keyframe (drives instance playback).
+ * `elapsed` is how the owning layer has played (frames, or a goto).
  */
 export function contentToSvgPaths(
   json: string,
   palette: Palette,
   resolver: SymbolResolver,
   xf: Affine | null = null,
-  elapsed = 0,
+  elapsed: SymbolPlayback | number = 0,
   depth = 0,
 ): string {
   if (depth >= MAX_DEPTH) return "";
@@ -67,11 +72,16 @@ export function contentToSvgPaths(
   for (const inst of content.instances) {
     const symbol = resolver.getSymbol(inst.symbol);
     if (!symbol) continue;
-    const frame = childFrameFor(inst, elapsed, symbol.duration);
+    const frame = childFrameFor(inst, elapsed, symbol);
     const m = xf ? mulAffine(xf, inst.matrix) : inst.matrix;
+    const inner: string[] = [];
     for (const l of resolveSymbolFrame(symbol, frame, resolver)) {
-      out.push(contentToSvgPaths(l.json, palette, resolver, m, frame - l.keyframeFrame, depth + 1));
+      inner.push(contentToSvgPaths(l.json, palette, resolver, m, l.playback, depth + 1));
     }
+    const body = inner.join("");
+    if (!body) continue;
+    const opacity = inst.opacity ?? 1;
+    out.push(opacity < 1 ? `<g opacity="${fmt(opacity)}">${body}</g>` : body);
   }
   return out.join("");
 }

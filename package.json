@@ -11,6 +11,7 @@
     "test:kernel": "cargo test --manifest-path kernel/Cargo.toml -p dcel",
     "check:kernel": "node --import ./scripts/ts-resolve.mjs src/vector/kernel.check.ts",
     "check:symbols": "node --import ./scripts/ts-resolve.mjs src/vector/symbols.check.ts",
+    "check:tweens": "node --import ./scripts/ts-resolve.mjs src/document/tweens.check.ts",
     "check:refit": "node --import ./scripts/ts-resolve.mjs src/editing/direct-select/refit.check.ts",
     "check:offset": "node --import ./scripts/ts-resolve.mjs src/geometry/offset.check.ts",
     "check:fx": "node --import ./scripts/ts-resolve.mjs src/render/fx/params.check.ts"

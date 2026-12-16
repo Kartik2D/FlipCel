@@ -20,9 +20,12 @@ import {
 } from "./content";
 import { Palette } from "./palette";
 import { contentToSvgPaths, layerToSvgPaths } from "./svg";
+import { EMPTY_CONTENT_ID } from "../document/keyframes";
 import {
   childFrameFor,
+  normalizeSymbol,
   resolveSymbolFrame,
+  resolveTrackPlaybackAtFrame,
   type SymbolDefinition,
   type SymbolResolver,
 } from "../document/symbols";
@@ -117,15 +120,99 @@ const resolver: SymbolResolver = {
   check("remap fills", !!remapped && contentFills(remapped).join() === String(blue));
 }
 
-// 3. Frame resolution and playback modes.
+// 3. Tag playback and goto markers. Untagged frames loop the whole symbol.
 {
-  check("loop wraps", childFrameFor({ mode: "loop", firstFrame: 3 }, 1, 4) === 0);
-  check("once clamps", childFrameFor({ mode: "once", firstFrame: 1 }, 10, 4) === 3);
-  check("single holds", childFrameFor({ mode: "single", firstFrame: 2 }, 7, 4) === 2);
+  const whole = { duration: 4, tags: [] as SymbolDefinition["tags"] };
+  check("untagged loops", childFrameFor({ firstFrame: 3 }, 1, whole) === 0);
+  check("untagged loops across the symbol", childFrameFor({ firstFrame: 0 }, 5, whole) === 1);
+  const walk = { id: "walk", name: "Walk", start: 2, end: 4 };
+  const tagged = {
+    duration: 8,
+    tags: [{ ...walk, mode: "loop" as const }],
+  };
+  check(
+    "tag loop stays inside the tag",
+    childFrameFor({ firstFrame: 0 }, { elapsed: 3, goto: { kind: "tag", tagId: "walk" } }, tagged) === 2,
+  );
+  check(
+    "tag once clamps at the tag end",
+    childFrameFor({ firstFrame: 0 }, { elapsed: 9, goto: { kind: "tag", tagId: "walk" } }, {
+      duration: 8,
+      tags: [{ ...walk, mode: "once" as const }],
+    }) === 4,
+  );
+  check(
+    "tag single holds the tag start",
+    childFrameFor({ firstFrame: 0 }, { elapsed: 5, goto: { kind: "tag", tagId: "walk" } }, {
+      duration: 8,
+      tags: [{ ...walk, mode: "single" as const }],
+    }) === 2,
+  );
+  check(
+    "deleted tag degrades to frame 0",
+    childFrameFor({ firstFrame: 3 }, { elapsed: 1, goto: { kind: "tag", tagId: "gone" } }, tagged) === 0,
+  );
+  check(
+    "frame goto plays the covering tag",
+    childFrameFor({ firstFrame: 0 }, { elapsed: 1, goto: { kind: "frame", frame: 3 } }, {
+      duration: 8,
+      tags: [{ ...walk, mode: "once" as const }],
+    }) === 4,
+  );
+  check(
+    "frame outside every tag loops the symbol",
+    childFrameFor({ firstFrame: 0 }, { elapsed: 2, goto: { kind: "frame", frame: 6 } }, tagged) === 0,
+  );
+
+  const plainTrack = {
+    keyframes: [
+      { frameIndex: 2, contentId: "a", holdUntil: 4 },
+      { frameIndex: 5, contentId: "b", holdUntil: 8 },
+      { frameIndex: 9, contentId: EMPTY_CONTENT_ID, holdUntil: 9 },
+      { frameIndex: 10, contentId: "a", holdUntil: 12 },
+    ],
+  };
+  check(
+    "default playback advances from first appearance across later keyframes",
+    resolveTrackPlaybackAtFrame(plainTrack, 7).elapsed === 5,
+  );
+  check(
+    "reappearing after a blank starts a fresh run",
+    resolveTrackPlaybackAtFrame(plainTrack, 11).elapsed === 1,
+  );
+
+  const track = {
+    keyframes: [
+      { frameIndex: 0, contentId: "a", holdUntil: 2 },
+      { frameIndex: 3, contentId: "a", holdUntil: 5 },
+      { frameIndex: 6, contentId: EMPTY_CONTENT_ID, holdUntil: 6 },
+      { frameIndex: 7, contentId: "a", holdUntil: 9 },
+    ],
+    gotos: [
+      { frame: 1, target: { kind: "tag" as const, tagId: "walk" } },
+      { frame: 8, target: { kind: "frame" as const, frame: 2 } },
+    ],
+  };
+  const before = resolveTrackPlaybackAtFrame(track, 0);
+  const across = resolveTrackPlaybackAtFrame(track, 4);
+  const afterGap = resolveTrackPlaybackAtFrame(track, 7);
+  const later = resolveTrackPlaybackAtFrame(track, 9);
+  check("no marker yet uses the keyframe", before.elapsed === 0 && before.goto === undefined);
+  check(
+    "goto continues across a contiguous run",
+    across.goto?.kind === "tag" && across.elapsed === 3,
+  );
+  check("a blank gap clears the goto", afterGap.goto === undefined && afterGap.elapsed === 0);
+  check(
+    "a later marker starts a new run",
+    later.goto?.kind === "frame" && later.elapsed === 1,
+  );
+
   const at0 = resolveSymbolFrame(symbol, 0, resolver);
   const at3 = resolveSymbolFrame(symbol, 3, resolver);
   check("resolve frame 0 → red", at0.length === 1 && at0[0].contentId === "c-red");
   check("resolve frame 3 → blue (held)", at3.length === 1 && at3[0].contentId === "c-blue" && at3[0].keyframeFrame === 2);
+  check("resolved layer carries playback", at0[0].playback.elapsed === 0 && at0[0].playback.goto === undefined);
 }
 
 // 4. Recursive SVG: a layer holding an instance renders the symbol's art at the instance origin.
@@ -159,6 +246,122 @@ const resolver: SymbolResolver = {
   const b = contentCache.get(contents.get("c-nested")!);
   check("content cache reuses decoded layer", a.layer === b.layer && a.layer !== null);
   contentCache.clear();
+}
+
+// 5b. Instance-only JSON must not evict cached vector layers.
+{
+  contentCache.clear();
+  const vecJson = squareJson(red);
+  const first = contentCache.get(vecJson);
+  for (let i = 0; i < 250; i++) {
+    contentCache.get(
+      instanceContent(
+        { symbol: "sq", iid: `evict-${i}`, mode: "single", firstFrame: 0 },
+        { x: i, y: 0 },
+      ),
+    );
+  }
+  check(
+    "instance-only json does not evict vector layers",
+    contentCache.get(vecJson).layer === first.layer && first.layer !== null,
+  );
+  contentCache.clear();
+}
+
+// 6. Instance opacity composites as one SVG group.
+{
+  const host = instanceContent({ symbol: "sq", iid: "i6", mode: "single", firstFrame: 0 }, { x: 0, y: 0 });
+  const inst = decodeContent(host).instances[0]!;
+  const faded = encodeLayerContent(null, [{ ...inst, opacity: 0.4 }]);
+  const svg = contentToSvgPaths(faded, palette, resolver);
+  check("svg group opacity", svg.includes('<g opacity="0.4">') && svg.includes("</g>"), svg.slice(0, 160));
+  const round = decodeContent(faded).instances[0]?.opacity;
+  check("opacity survives content round-trip", round === 0.4);
+}
+
+// 7. Nested goto markers and normalization.
+{
+  const placed = instanceContent(
+    { symbol: "sq", iid: "n1", mode: "loop", firstFrame: 0 },
+    { x: 0, y: 0 },
+  );
+  contents.set("c-inst", placed);
+  const jump: SymbolDefinition = {
+    id: "jump",
+    name: "Jump",
+    duration: 2,
+    tags: [],
+    tracks: [
+      {
+        id: "sl",
+        name: "Square",
+        visible: true,
+        locked: false,
+        kind: "symbol",
+        symbolId: "sq",
+        keyframes: [{ frameIndex: 0, contentId: "c-inst", holdUntil: 1 }],
+        gotos: [{ frame: 0, target: { kind: "frame", frame: 2 } }],
+      },
+    ],
+  };
+  const res: SymbolResolver = {
+    getSymbol: (id) => (id === "jump" ? jump : id === "sq" ? symbol : null),
+    getContent: (id) => contents.get(id) ?? "",
+  };
+  const layers = resolveSymbolFrame(jump, 0, res);
+  check("nested goto rides the symbol layer", layers[0]?.playback.goto?.kind === "frame");
+  const host = instanceContent(
+    { symbol: "jump", iid: "n2", mode: "loop", firstFrame: 0 },
+    { x: 0, y: 0 },
+  );
+  const svg = contentToSvgPaths(host, palette, res);
+  check("svg follows the nested goto to the blue frame", svg.includes("#0000ff"), svg.slice(0, 180));
+}
+
+{
+  const loaded = normalizeSymbol(
+    {
+      id: "s",
+      name: "S",
+      duration: 4,
+      tags: [
+        { id: "walk", name: "Walk", start: 0, end: 1, mode: "once" },
+        { id: "idle", name: "Idle", start: 2, end: 3, mode: "nope" },
+      ],
+      tracks: [
+        {
+          id: "l",
+          name: "L",
+          kind: "symbol",
+          symbolId: "sq",
+          visible: true,
+          keyframes: [{ frameIndex: 0, contentId: "c", holdUntil: 3 }],
+          gotos: [
+            { frame: 1, target: { kind: "tag", tagId: "walk" } },
+            { frame: 1, target: { kind: "frame", frame: 2 } },
+            { frame: 9, target: { kind: "frame", frame: 0 } },
+            { frame: 0, target: { kind: "nope" } },
+          ],
+        },
+        {
+          id: "v",
+          name: "V",
+          kind: "vector",
+          gotos: [{ frame: 0, target: { kind: "frame", frame: 1 } }],
+          keyframes: [{ frameIndex: 0, contentId: "c", holdUntil: 0 }],
+        },
+      ],
+    },
+    "s",
+  );
+  const symbolTrack = loaded?.tracks.find((t) => t.id === "l");
+  check("tag mode survives normalization", loaded?.tags.find((t) => t.id === "walk")?.mode === "once");
+  check("unknown tag mode is dropped", loaded?.tags.find((t) => t.id === "idle")?.mode === undefined);
+  check(
+    "one goto per frame, out of range dropped",
+    symbolTrack?.gotos?.length === 1 && symbolTrack.gotos[0]?.frame === 1 && symbolTrack.gotos[0]?.target.kind === "frame",
+  );
+  check("vector tracks drop gotos", loaded?.tracks.find((t) => t.id === "v")?.gotos === undefined);
 }
 
 if (failures > 0) {

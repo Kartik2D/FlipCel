@@ -10,6 +10,7 @@ import {
   isLayerEffectivelyVisible,
   autoHoldStore,
   editContextStore,
+  symbolLibraryStore,
   type LayerKind,
 } from "../../state";
 import {
@@ -21,7 +22,9 @@ import { assetCache, assetStatusStore, pickMediaFile } from "../../document/asse
 import { FloatingPanel } from "../primitives/floating-panel";
 import { phosphorIcon } from "../icons/phosphor";
 import { timelinePanelStyles } from "./timeline/styles";
-import type { LayersFrameSelection, ReverseMarker } from "./timeline/types";
+import type { LayersFrameSelection, ReverseMarker, TimelineSpanKeyframe } from "./timeline/types";
+import { TWEEN_EASE_LABEL, TWEEN_EASES, type TweenEase } from "../../document/keyframes";
+import { isSymbolPlayMode, type GotoTarget, type SymbolPlayMode } from "../../document/symbols";
 import {
   clampFrameMoveDelta,
   clampFrameToDuration,
@@ -53,6 +56,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private layers = new StoreController(this, layerStore);
   private timeline = new StoreController(this, timelineStore);
   private symbolContext = new StoreController(this, editContextStore);
+  private symbols = new StoreController(this, symbolLibraryStore);
   private assetStatus = new StoreController(this, assetStatusStore);
   /** Last frame whose ruler chrome was patched outside guards. */
   private chromePlayheadFrame = -1;
@@ -69,6 +73,12 @@ export class FlipCelLayersPanel extends FloatingPanel {
   @state() private tagActionsId: string | null = null;
   @state() private tagActionsName = "";
   @state() private tagActionsAnchor: { x: number; y: number } | null = null;
+  /** Goto editor for one frame of a symbol layer. */
+  @state() private gotoEditor: { layerId: string; frame: number; trigger?: HTMLElement | null } | null = null;
+  @state() private gotoAnchor: { x: number; y: number } | null = null;
+  /** Tween editor for the covering keyframe of a symbol layer. */
+  @state() private tweenEditor: { layerId: string; frame: number; trigger?: HTMLElement | null } | null = null;
+  @state() private tweenAnchor: { x: number; y: number } | null = null;
   /** Live edge-drag resize for a frame tag (preview until pointerup). */
   @state() private tagResize: {
     id: string;
@@ -339,6 +349,29 @@ export class FlipCelLayersPanel extends FloatingPanel {
       opacity: 0.45;
     }
 
+    .layer-item.symbol-layer {
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--flipcel-symbol-accent, #6b5cff) 14%, transparent);
+      box-shadow: inset 3px 0 0 var(--flipcel-symbol-accent, #6b5cff);
+    }
+
+    .layer-item.symbol-layer .layer-name-cell {
+      justify-content: flex-start;
+      gap: 4px;
+      padding-left: 4px;
+    }
+
+    .symbol-badge {
+      display: inline-flex;
+      flex: 0 0 auto;
+      color: var(--flipcel-symbol-accent, #6b5cff);
+    }
+
+    .layer-item.symbol-layer .symbol-edit-btn {
+      color: var(--flipcel-symbol-accent, #6b5cff);
+      font-weight: 700;
+    }
+
     /* Row being drag-reordered: lifted above its siblings, which animate
        out of the way (transitions only while a drag is live so committed
        re-renders snap instantly). */
@@ -424,6 +457,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
     .layer-name-cell {
       overflow: hidden;
+    }
+
+    .layer-name-read {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1;
+      min-width: 0;
     }
 
     .layer-name {
@@ -514,8 +555,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   /** True while the playhead (or ruler) is being scrubbed. */
   private scrubbing = false;
-  /** Last frame-cell tap, for double-tap (toggle keyframe hold) detection. */
-  private lastCellTap: { layerId: string; frame: number; time: number } | null = null;
   /** Timestamp of the last tap inside the frame-range highlight (for double-tap dismiss). */
   private lastSelectionTapTime: number | null = null;
   /** Selected frame range across one or more layer rows (inclusive). */
@@ -1133,7 +1172,29 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.maybeEnterEmfForSelection();
   }
 
-  private renderFrameActionsPopover(sel: { start: number; end: number }) {
+  private layerKindOf(layerId: string): LayerKind | undefined {
+    return this.layers.value.layers.find((l) => l.id === layerId)?.kind;
+  }
+
+  private coveringTween(layerId: string, frame: number): TimelineSpanKeyframe["tween"] {
+    const track = this.timeline.value.tracks.find((t) => t.id === layerId);
+    return track?.keyframes.find((k) => k.frame <= frame && k.holdUntil >= frame)?.tween;
+  }
+
+  private emitTween(layerId: string, frame: number, ease: TweenEase | null) {
+    this.emit("keyframe-tween-set", {
+      layerId,
+      frame,
+      tween: ease ? { ease } : null,
+    });
+  }
+
+  private tweenMark(kf: TimelineSpanKeyframe): string {
+    if (!kf.tween) return "";
+    return kf.tween.active ? "span-pill--tween" : "span-pill--tween-broken";
+  }
+
+  private renderFrameActionsPopover(sel: { start: number; end: number; anchorLayerId?: string }) {
     if (!this.frameActionsAnchor) return nothing;
     const len = sel.end - sel.start + 1;
     const { x, y } = this.frameActionsAnchor;
@@ -1182,14 +1243,19 @@ export class FlipCelLayersPanel extends FloatingPanel {
               ?disabled=${len < 2 || this.reverseAnimation !== null}
               @click=${() => this.onFrameActionReverseClick()}
             >Reverse</button>
-            <button
-              type="button"
-              class="frame-action-btn"
-              title="Fill holds toward the next drawing"
-              aria-label="Auto morph"
-              @click=${(e: Event) =>
-                this.onFrameActionAutoMorphClick(e.currentTarget as HTMLElement)}
-            >Morph</button>
+            ${this.frameSelection && this.layerKindOf(this.frameSelection.anchorLayerId) === "symbol"
+              ? this.renderSymbolFrameActions(
+                  this.frameSelection.anchorLayerId,
+                  this.frameSelection.start,
+                )
+              : html`<button
+                  type="button"
+                  class="frame-action-btn"
+                  title="Fill holds toward the next drawing"
+                  aria-label="Auto morph"
+                  @click=${(e: Event) =>
+                    this.onFrameActionAutoMorphClick(e.currentTarget as HTMLElement)}
+                >Morph</button>`}
             <button
               type="button"
               class="frame-action-btn"
@@ -1209,6 +1275,47 @@ export class FlipCelLayersPanel extends FloatingPanel {
         </div>
       </div>
     `;
+  }
+
+  private gotoAt(layerId: string, frame: number) {
+    return this.timeline.value.tracks
+      .find((t) => t.id === layerId)
+      ?.gotos?.find((g) => g.frame === frame);
+  }
+
+  private renderSymbolFrameActions(layerId: string, frame: number) {
+    const tween = this.coveringTween(layerId, frame);
+    const marker = this.gotoAt(layerId, frame);
+    return html`<span class="symbol-frame-actions">
+      <button
+        type="button"
+        class="frame-action-btn ${tween ? "active" : ""}"
+        title=${tween ? `Tween · ${TWEEN_EASE_LABEL[tween.ease]}` : "Enable tween to the next keyframe"}
+        aria-label="Tween"
+        @click=${() => {
+          if (!tween) {
+            this.emitTween(layerId, frame, "linear");
+            return;
+          }
+          this.dismissFrameActionsPopup();
+          this.openTweenEditor(layerId, frame);
+        }}
+      >Tween</button>
+      <button
+        type="button"
+        class="frame-action-btn ${marker ? "active" : ""}"
+        title=${marker ? `Goto ${marker.label}` : "Add goto marker"}
+        aria-label="Goto"
+        @click=${() => {
+          if (!marker) {
+            this.emitGoto(layerId, frame, { kind: "frame", frame: 0 });
+            return;
+          }
+          this.dismissFrameActionsPopup();
+          this.openGotoEditor(layerId, frame);
+        }}
+      >Goto</button>
+    </span>`;
   }
 
   private onEmfPreferredToggle() {
@@ -1314,6 +1421,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     }
 
     void this.updateComplete.then(() => this.syncTagActionsAnchor());
+    void this.updateComplete.then(() => this.syncGotoAnchor());
+    void this.updateComplete.then(() => this.syncTweenAnchor());
 
     if (changedProperties.has("tagActionsId") && this.tagActionsId) {
       void this.updateComplete.then(() => {
@@ -1331,6 +1440,12 @@ export class FlipCelLayersPanel extends FloatingPanel {
       !this.timeline.value.tags.some((t) => t.id === this.tagActionsId)
     ) {
       this.dismissTagActions();
+    }
+    if (this.gotoEditor && !this.gotoAt(this.gotoEditor.layerId, this.gotoEditor.frame)) {
+      this.dismissGotoEditor();
+    }
+    if (this.tweenEditor && !this.coveringTween(this.tweenEditor.layerId, this.tweenEditor.frame)) {
+      this.dismissTweenEditor();
     }
   }
 
@@ -1782,6 +1897,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
       this.syncFrameActionsAnchor();
     }
     if (this.tagActionsId) this.dismissTagActions();
+    if (this.gotoEditor) this.dismissGotoEditor();
+    if (this.tweenEditor) this.dismissTweenEditor();
   };
 
   private onLayerScroll = () => {
@@ -1791,6 +1908,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
       this.syncFrameActionsAnchor();
     }
     if (this.tagActionsId) this.dismissTagActions();
+    if (this.gotoEditor) this.dismissGotoEditor();
+    if (this.tweenEditor) this.dismissTweenEditor();
   };
 
   private dismissFrameActionsPopup() {
@@ -1814,6 +1933,35 @@ export class FlipCelLayersPanel extends FloatingPanel {
         }
       }
       if (!inTagUi) this.dismissTagActions();
+    }
+    if (this.gotoEditor) {
+      let inGotoUi = false;
+      for (const node of path) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (
+          node.classList.contains("goto-actions-fixed") ||
+          node.classList.contains("goto-marker") ||
+          node.hasAttribute("data-goto-trigger")
+        ) {
+          inGotoUi = true;
+          break;
+        }
+      }
+      if (!inGotoUi) this.dismissGotoEditor();
+    }
+    if (this.tweenEditor) {
+      let inTweenUi = false;
+      for (const node of path) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (
+          node.classList.contains("tween-actions-fixed") ||
+          node.hasAttribute("data-tween-trigger")
+        ) {
+          inTweenUi = true;
+          break;
+        }
+      }
+      if (!inTweenUi) this.dismissTweenEditor();
     }
     if (!this.frameActionsOpen || this.cellDrag || this.frameActionDrag) return;
     for (const node of path) {
@@ -2001,8 +2149,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
       return;
     }
 
-    // Mouse + touch: long-press starts a one-frame selection (with overshoot).
-    // Before that: mouse drag expands a range; touch drag pans the timeline.
+    // Click/tap selects the frame on release; mouse drag expands a range;
+    // touch drag pans the timeline (touch long-press arms drag-select).
     this.clearCellLongPress();
     const target = e.currentTarget as HTMLElement;
     if (e.pointerType !== "touch") {
@@ -2018,17 +2166,19 @@ export class FlipCelLayersPanel extends FloatingPanel {
       pointerId: e.pointerId,
       additive,
     };
-    this.cellLongPressTimer = setTimeout(() => {
-      this.cellLongPressTimer = null;
-      const drag = this.cellDrag;
-      if (!drag || drag.mode !== "hold") return;
-      try {
-        target.setPointerCapture(drag.pointerId ?? e.pointerId);
-      } catch {
-        // ignore
-      }
-      this.beginCellSelectionFromHold(drag);
-    }, this.cellLongPressMs);
+    if (e.pointerType === "touch") {
+      this.cellLongPressTimer = setTimeout(() => {
+        this.cellLongPressTimer = null;
+        const drag = this.cellDrag;
+        if (!drag || drag.mode !== "hold") return;
+        try {
+          target.setPointerCapture(drag.pointerId ?? e.pointerId);
+        } catch {
+          // ignore
+        }
+        this.beginCellSelectionFromHold(drag);
+      }, this.cellLongPressMs);
+    }
   }
 
   private onCellMove = (e: PointerEvent) => {
@@ -2193,7 +2343,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
         ) {
           // Double-tap the highlight: dismiss the range selection.
           this.clearFrameSelection();
-          this.lastCellTap = null;
           this.emit("frame-select", {
             frame: drag.anchor,
             layerId: drag.layerId,
@@ -2203,7 +2352,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
           // Single tap: reopen the actions popup; keep playhead navigation quiet.
           this.lastSelectionTapTime = now;
           this.frameActionsOpen = true;
-          this.lastCellTap = null;
           this.emit("frame-select", {
             frame: drag.anchor,
             layerId: drag.layerId,
@@ -2224,7 +2372,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
         this.selectionExpandBase = null;
         this.frameActionsOpen = true;
         this.lastSelectionTapTime = null;
-        this.lastCellTap = null;
         this.emit("frame-select", {
           frame: drag.anchor,
           layerId: drag.layerId,
@@ -2232,26 +2379,28 @@ export class FlipCelLayersPanel extends FloatingPanel {
         });
         this.maybeEnterEmfForSelection();
       } else {
-        // Tap outside deselects the range (and leaves EMF if it was on).
-        this.clearFrameSelection();
-        this.emit("frame-select", { frame: drag.anchor, layerId: drag.layerId });
-
-        const now = performance.now();
-        const last = this.lastCellTap;
-        if (
-          last &&
-          last.layerId === drag.layerId &&
-          last.frame === drag.anchor &&
-          now - last.time < 350
-        ) {
-          this.lastCellTap = null;
-          this.emit("keyframe-hold-toggle", {
-            frame: drag.anchor,
-            layerId: drag.layerId,
+        // Clicking a frame selects it immediately (click-and-drag selects a range).
+        if (this.timeline.value.editMultipleFrames && this.frameSelection) {
+          this.emit("frames-edit-multiple", {
+            ...layerActionDetail(this.frameSelection),
+            enabled: false,
           });
-        } else {
-          this.lastCellTap = { layerId: drag.layerId, frame: drag.anchor, time: now };
         }
+        this.frameSelection = {
+          start: drag.anchor,
+          end: drag.anchor,
+          layerIds: [drag.layerId],
+          anchorLayerId: drag.layerId,
+        };
+        this.selectionExpandBase = null;
+        this.frameActionsOpen = true;
+        this.lastSelectionTapTime = performance.now();
+        this.emit("frame-select", {
+          frame: drag.anchor,
+          layerId: drag.layerId,
+          navigateOnly: true,
+        });
+        this.maybeEnterEmfForSelection();
       }
     } else if (drag.mode === "select") {
       this.selectionExpandBase = null;
@@ -2361,6 +2510,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private onTagClick(tag: FrameTag) {
     if (this.suppressTagClick || this.tagResize) return;
     this.dismissFrameActionsPopup();
+    this.dismissGotoEditor();
+    this.dismissTweenEditor();
     this.tagActionsId = tag.id;
     this.tagActionsName = tag.name;
     this.syncTagActionsAnchor();
@@ -2397,7 +2548,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     const rect = el.getBoundingClientRect();
     const margin = 8;
     const popW = 220;
-    const popH = 44;
+    const popH = 88;
     let x = rect.left + rect.width / 2;
     let y = rect.top - 4;
     x = Math.max(margin + popW / 2, Math.min(window.innerWidth - margin - popW / 2, x));
@@ -2437,6 +2588,23 @@ export class FlipCelLayersPanel extends FloatingPanel {
               @keydown=${(e: KeyboardEvent) => this.onTagActionsNameKeydown(tagId, e)}
               @blur=${() => this.commitTagActionsRename(tagId)}
             />
+            <select
+              class="tag-action-mode"
+              aria-label="Animation type"
+              @change=${(e: Event) => {
+                const mode = (e.target as HTMLSelectElement).value;
+                if (!isSymbolPlayMode(mode)) return;
+                this.emit("tag-mode-change", { id: tagId, mode });
+              }}
+            >
+              ${(["loop", "once", "single"] as const).map((mode) => {
+                const current =
+                  this.timeline.value.tags.find((t) => t.id === tagId)?.mode ?? "loop";
+                return html`<option value=${mode} ?selected=${current === mode}>
+                  ${this.tagModeLabel(mode)}
+                </option>`;
+              })}
+            </select>
             <button
               type="button"
               class="frame-action-btn negative"
@@ -2846,7 +3014,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
    */
   private renderFrameStrip(
     layerId: string,
-    keyframes: Array<{ frame: number; blank: boolean; holdUntil: number }>,
+    keyframes: TimelineSpanKeyframe[],
     duration: number,
   ) {
     const sel = this.frameSelection;
@@ -2854,13 +3022,21 @@ export class FlipCelLayersPanel extends FloatingPanel {
       sel !== null && sel.layerIds.includes(layerId)
         ? { start: sel.start, end: sel.end }
         : null;
+    const tweenAt = new Map<number, NonNullable<TimelineSpanKeyframe["tween"]>>();
+    for (const kf of keyframes) {
+      if (!kf.tween) continue;
+      const spanEnd = keyframeSpanEnd(kf, duration);
+      for (let f = kf.frame; f <= spanEnd; f++) tweenAt.set(f, kf.tween);
+    }
     const cells = Array.from({ length: duration }, (_, f) => html`
       <button
         type="button"
         class="frame-cell ${
           selected && f >= selected.start && f <= selected.end ? "in-selection" : ""
         }"
-        title=${`Frame ${f + 1}`}
+        title=${tweenAt.has(f)
+          ? `Frame ${f + 1} · Tween (${TWEEN_EASE_LABEL[tweenAt.get(f)!.ease]})`
+          : `Frame ${f + 1}`}
         @pointerdown=${(e: PointerEvent) => this.onCellDown(layerId, f, e)}
         @pointermove=${this.onCellMove}
         @pointerup=${this.onCellUp}
@@ -2900,10 +3076,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
       // A one-frame span is just a keyframe: a dot (hollow when blank —
       // blank keyframes are always single-frame).
       if (len === 1) {
-        return html`<div class="span-dot ${kf.blank ? "" : "span-dot--filled"} ${leaving} ${reverseHidden}" style="--f: ${kf.frame}"></div>`;
+        const broken = kf.tween ? "span-dot--tween-broken" : "";
+        return html`<div class="span-dot ${kf.blank ? "" : "span-dot--filled"} ${broken} ${leaving} ${reverseHidden}" style="--f: ${kf.frame}"></div>`;
       }
-      // Held span: pill from the keyframe to its hold end.
-      return html`<div class="span-pill ${leaving} ${reverseHidden}" style="--f: ${kf.frame}; --len: ${len}"></div>`;
+      // Held span: pill from the keyframe to its hold end. Tweens point at the next pose.
+      return html`<div class="span-pill ${this.tweenMark(kf)} ${leaving} ${reverseHidden}" style="--f: ${kf.frame}; --len: ${len}"></div>`;
     });
 
     // Would-be frames while dragging the selection: the selected slice of
@@ -2924,7 +3101,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
             ];
           }
           return [
-            html`<div class="span-pill" style="--f: ${shiftedFrom}; --len: ${len}"></div>`,
+            html`<div class="span-pill ${this.tweenMark(kf)}" style="--f: ${shiftedFrom}; --len: ${len}"></div>`,
           ];
         })
       : null;
@@ -2945,15 +3122,35 @@ export class FlipCelLayersPanel extends FloatingPanel {
             ];
           }
           return [
-            html`<div class="span-pill" style="--f: ${shiftedFrom}; --len: ${len}"></div>`,
+            html`<div class="span-pill ${this.tweenMark(kf)}" style="--f: ${shiftedFrom}; --len: ${len}"></div>`,
           ];
         })
       : null;
+
+    const gotos =
+      this.layerKindOf(layerId) === "symbol"
+        ? (this.timeline.value.tracks.find((t) => t.id === layerId)?.gotos ?? [])
+        : [];
+    const markers = gotos.map(
+      (m) => html`<button
+        type="button"
+        class="goto-marker ${this.gotoEditor?.layerId === layerId && this.gotoEditor.frame === m.frame ? "on" : ""}"
+        style="--f: ${m.frame}"
+        data-frame=${m.frame}
+        title=${`Frame ${m.frame + 1} · Goto ${m.label}`}
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          this.openGotoEditor(layerId, m.frame);
+        }}
+      ></button>`,
+    );
 
     return html`
       <div class="frame-strip">
         <div class="frame-cells">${cells}</div>
         <div class="span-overlay">${spans}</div>
+        <div class="span-overlay goto-overlay">${markers}</div>
         ${this.renderReverseSpinOverlay(layerId)}
         ${ghosts ? html`<div class="span-overlay ghost-overlay">${ghosts}</div>` : nothing}
         ${dupGhosts ? html`<div class="span-overlay ghost-overlay">${dupGhosts}</div>` : nothing}
@@ -3088,6 +3285,267 @@ export class FlipCelLayersPanel extends FloatingPanel {
     `;
   }
 
+  private tagModeLabel(mode: SymbolPlayMode | undefined): string {
+    if (mode === "once") return "Once";
+    if (mode === "single") return "Single";
+    return "Loop";
+  }
+
+  private symbolForLayer(layerId: string) {
+    const symbolId = this.timeline.value.tracks.find((t) => t.id === layerId)?.symbolId;
+    if (!symbolId) return null;
+    return this.symbols.value.symbols.find((s) => s.id === symbolId) ?? null;
+  }
+
+  private anchorPointFor(el: HTMLElement | null, popW: number, popH: number) {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const x = Math.max(
+      margin + popW / 2,
+      Math.min(window.innerWidth - margin - popW / 2, rect.left + rect.width / 2),
+    );
+    const y = Math.max(
+      margin + popH,
+      Math.min(window.innerHeight - margin, rect.top - 4),
+    );
+    return { x, y };
+  }
+
+  private openGotoEditor(layerId: string, frame: number, trigger?: HTMLElement | null) {
+    if (this.layerKindOf(layerId) !== "symbol") return;
+    if (this.gotoEditor?.layerId === layerId && this.gotoEditor.frame === frame) {
+      this.dismissGotoEditor();
+      return;
+    }
+    this.dismissTagActions();
+    this.dismissTweenEditor();
+    this.gotoEditor = { layerId, frame, trigger: trigger ?? null };
+    this.syncGotoAnchor();
+  }
+
+  private dismissGotoEditor() {
+    if (!this.gotoEditor && !this.gotoAnchor) return;
+    this.gotoEditor = null;
+    this.gotoAnchor = null;
+  }
+
+  private syncGotoAnchor() {
+    const ed = this.gotoEditor;
+    if (!ed) {
+      if (this.gotoAnchor) this.gotoAnchor = null;
+      return;
+    }
+    const row = this.renderRoot.querySelector<HTMLElement>(
+      `.strip-row[data-layer-id="${CSS.escape(ed.layerId)}"]`,
+    );
+    const marker = row?.querySelector<HTMLElement>(`.goto-marker[data-frame="${ed.frame}"]`);
+    const cell = row?.querySelectorAll<HTMLElement>(".frame-cell")[ed.frame] ?? null;
+    const trigger = ed.trigger?.isConnected ? ed.trigger : null;
+    const next = this.anchorPointFor(trigger ?? marker ?? cell, 220, 140);
+    if (!next) {
+      if (this.gotoAnchor) this.gotoAnchor = null;
+      return;
+    }
+    if (this.gotoAnchor?.x === next.x && this.gotoAnchor?.y === next.y) return;
+    this.gotoAnchor = next;
+  }
+
+  private openTweenEditor(layerId: string, frame: number, trigger?: HTMLElement | null) {
+    if (this.layerKindOf(layerId) !== "symbol") return;
+    if (this.tweenEditor?.layerId === layerId && this.tweenEditor.frame === frame) {
+      this.dismissTweenEditor();
+      return;
+    }
+    this.dismissTagActions();
+    this.dismissGotoEditor();
+    this.tweenEditor = { layerId, frame, trigger: trigger ?? null };
+    this.syncTweenAnchor();
+  }
+
+  private dismissTweenEditor() {
+    if (!this.tweenEditor && !this.tweenAnchor) return;
+    this.tweenEditor = null;
+    this.tweenAnchor = null;
+  }
+
+  private syncTweenAnchor() {
+    const ed = this.tweenEditor;
+    if (!ed) {
+      if (this.tweenAnchor) this.tweenAnchor = null;
+      return;
+    }
+    const row = this.renderRoot.querySelector<HTMLElement>(
+      `.strip-row[data-layer-id="${CSS.escape(ed.layerId)}"]`,
+    );
+    const cell = row?.querySelectorAll<HTMLElement>(".frame-cell")[ed.frame] ?? null;
+    const trigger = ed.trigger?.isConnected ? ed.trigger : null;
+    const next = this.anchorPointFor(trigger ?? cell, 280, 56);
+    if (!next) {
+      if (this.tweenAnchor) this.tweenAnchor = null;
+      return;
+    }
+    if (this.tweenAnchor?.x === next.x && this.tweenAnchor?.y === next.y) return;
+    this.tweenAnchor = next;
+  }
+
+  private emitGoto(layerId: string, frame: number, target: GotoTarget | null) {
+    this.emit("goto-marker-set", { layerId, frame, target });
+  }
+
+  private renderTweenActionsPopover() {
+    const ed = this.tweenEditor;
+    if (!ed || !this.tweenAnchor) return nothing;
+    const tween = this.coveringTween(ed.layerId, ed.frame);
+    if (!tween) return nothing;
+    const { x, y } = this.tweenAnchor;
+    return html`
+      <div
+        class="tween-actions-fixed"
+        style="left: ${x}px; top: ${y}px"
+        data-interactive
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="frame-actions-shell">
+          <div class="frame-actions-face">
+            ${TWEEN_EASES.map(
+              (ease) => html`<button
+                type="button"
+                class="frame-action-btn ${tween.ease === ease ? "active" : ""}"
+                @click=${() => this.emitTween(ed.layerId, ed.frame, ease)}
+              >${TWEEN_EASE_LABEL[ease]}</button>`,
+            )}
+            <button
+              type="button"
+              class="frame-action-btn negative"
+              title="Delete tween"
+              aria-label="Delete tween"
+              @click=${() => {
+                this.emitTween(ed.layerId, ed.frame, null);
+                this.dismissTweenEditor();
+              }}
+            >Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGotoActionsPopover() {
+    const ed = this.gotoEditor;
+    if (!ed || !this.gotoAnchor) return nothing;
+    const symbol = this.symbolForLayer(ed.layerId);
+    const marker = this.gotoAt(ed.layerId, ed.frame);
+    if (!marker) return nothing;
+    const { x, y } = this.gotoAnchor;
+    const tagValue = marker.target.kind === "tag" ? marker.target.tagId : "";
+    const frameValue = marker.target.kind === "frame" ? marker.target.frame + 1 : 1;
+    const maxFrame = Math.max(1, symbol?.duration ?? 1);
+    return html`
+      <div
+        class="goto-actions-fixed"
+        style="left: ${x}px; top: ${y}px"
+        data-interactive
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="frame-actions-shell">
+          <div class="frame-actions-face goto-actions-face">
+            <select
+              class="tag-action-mode"
+              aria-label="Goto tag"
+              @change=${(e: Event) => {
+                const tagId = (e.target as HTMLSelectElement).value;
+                if (!tagId) return;
+                this.emitGoto(ed.layerId, ed.frame, { kind: "tag", tagId });
+              }}
+            >
+              <option value="" ?selected=${tagValue === ""}>Tag</option>
+              ${(symbol?.tags ?? []).map(
+                (tag) => html`<option value=${tag.id} ?selected=${tag.id === tagValue}>
+                  ${tag.name} (F${tag.start + 1} · ${this.tagModeLabel(tag.mode)})
+                </option>`,
+              )}
+            </select>
+            <label class="goto-frame">
+              Frame
+              <input
+                type="number"
+                min="1"
+                max=${maxFrame}
+                step="1"
+                placeholder="1"
+                .value=${marker.target.kind === "frame" ? String(frameValue) : ""}
+                aria-label="Goto frame"
+                @change=${(e: Event) => {
+                  const value = Math.round(Number((e.target as HTMLInputElement).value));
+                  if (!Number.isFinite(value)) return;
+                  const frame = Math.max(0, Math.min(maxFrame - 1, value - 1));
+                  this.emitGoto(ed.layerId, ed.frame, { kind: "frame", frame });
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              class="frame-action-btn negative"
+              title="Delete goto marker"
+              aria-label="Delete goto marker"
+              @click=${() => {
+                this.emitGoto(ed.layerId, ed.frame, null);
+                this.dismissGotoEditor();
+              }}
+            >Delete</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderGotoHeaderButton() {
+    const { activeLayerId } = this.layers.value;
+    const symbol = this.layerKindOf(activeLayerId) === "symbol";
+    const frame = this.timeline.value.currentFrame;
+    const marker = symbol ? this.gotoAt(activeLayerId, frame) : undefined;
+    return html`<button
+      type="button"
+      class="tl-btn ${marker ? "on" : ""}"
+      data-goto-trigger
+      title=${marker ? `Goto ${marker.label} (click to edit)` : "Add goto marker at this frame"}
+      aria-label="Goto"
+      ?disabled=${!symbol}
+      @click=${(e: Event) => {
+        if (!symbol) return;
+        if (!marker) {
+          this.emitGoto(activeLayerId, frame, { kind: "frame", frame: 0 });
+          return;
+        }
+        this.openGotoEditor(activeLayerId, frame, e.currentTarget as HTMLElement);
+      }}
+    >Go</button>`;
+  }
+
+  private renderTweenHeaderButton() {
+    const { activeLayerId } = this.layers.value;
+    const symbol = this.layerKindOf(activeLayerId) === "symbol";
+    const frame = this.timeline.value.currentFrame;
+    const tween = symbol ? this.coveringTween(activeLayerId, frame) : undefined;
+    return html`<button
+      type="button"
+      class="tl-btn ${tween ? "on" : ""}"
+      data-tween-trigger
+      title=${tween ? `Tween · ${TWEEN_EASE_LABEL[tween.ease]} (click to edit)` : "Enable tween to the next keyframe"}
+      aria-label="Tween"
+      ?disabled=${!symbol}
+      @click=${(e: Event) => {
+        if (!symbol) return;
+        if (!tween) {
+          this.emitTween(activeLayerId, frame, "linear");
+          return;
+        }
+        this.openTweenEditor(activeLayerId, frame, e.currentTarget as HTMLElement);
+      }}
+    >Tw</button>`;
+  }
+
   private renderKeyframeActions() {
     const t = this.timeline.value;
     return html`
@@ -3105,6 +3563,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
           data-help="timeline.emf"
           aria-label="Edit multiple frames at once"
           @click=${() => this.onEmfPreferredToggle()}>EMF</button>
+        ${this.renderTweenHeaderButton()}
+        ${this.renderGotoHeaderButton()}
       </div>
     `;
   }
@@ -3156,7 +3616,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                   : ""}"
                                 data-tag-id=${tag.id}
                                 style="left:calc(${tag.start} * var(--frame-cell-w));width:calc(${tag.end - tag.start + 1} * var(--frame-cell-w))"
-                                title=${`${tag.name} (frames ${tag.start + 1}–${tag.end + 1})`}
+                                title=${`${tag.name} (frames ${tag.start + 1}–${tag.end + 1} · ${this.tagModeLabel(tag.mode)})`}
                                 @click=${() => this.onTagClick(tag)}
                                 @pointerdown=${(e: Event) => e.stopPropagation()}
                               >
@@ -3222,7 +3682,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                         );
                         return html`
                         <div
-                          class="layer-item ${layer.id === activeLayerId ? "active" : ""} ${!effectivelyVisible ? "hidden" : ""} ${layer.locked ? "locked" : ""}"
+                          class="layer-item ${layer.id === activeLayerId ? "active" : ""} ${!effectivelyVisible ? "hidden" : ""} ${layer.locked ? "locked" : ""} ${layer.kind === "symbol" ? "symbol-layer" : ""}"
                           data-layer-id=${layer.id}
                           data-interactive
                           @pointermove=${this.onRowMove}
@@ -3260,13 +3720,18 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                   />
                                 `
                               : html`
-                                  <span
-                                    class="layer-name"
-                                    title="Double-click to rename"
-                                    @dblclick=${(e: Event) =>
-                                      this.startLayerRename(layer.id, layer.name, e)}
-                                    >${layer.name}</span
-                                  >
+                                  <span class="layer-name-read">
+                                    ${layer.kind === "symbol"
+                                      ? html`<span class="symbol-badge" title="Symbol layer">${phosphorIcon("symbol", 14)}</span>`
+                                      : nothing}
+                                    <span
+                                      class="layer-name"
+                                      title="Double-click to rename"
+                                      @dblclick=${(e: Event) =>
+                                        this.startLayerRename(layer.id, layer.name, e)}
+                                      >${layer.name}</span
+                                    >
+                                  </span>
                                 `}
                           </div>
                           <div class="layer-row-controls">
@@ -3353,15 +3818,27 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                     aria-label="Layer FX"
                                     @click=${(e: Event) => this.openLayerFx(layer.id, e)}
                                   >FX</button>
-                                  <button
-                                    type="button"
-                                    class="layer-control merge-down-btn"
-                                    data-help="layers.merge-down"
-                                    title=${canMergeDown ? "Merge Down" : "Merge Down (vector layers only)"}
-                                    aria-label="Merge Down"
-                                    ?disabled=${!canMergeDown}
-                                    @click=${(e: Event) => this.mergeDown(layer.id, e)}
-                                  >M</button>
+                                  ${layer.kind === "symbol"
+                                    ? html`<button
+                                        type="button"
+                                        class="layer-control symbol-edit-btn"
+                                        title="Edit Symbol"
+                                        aria-label="Edit Symbol"
+                                        ?disabled=${!layer.symbolId}
+                                        @click=${(e: Event) => {
+                                          e.stopPropagation();
+                                          if (layer.symbolId) this.emit("symbol-edit", { id: layer.symbolId });
+                                        }}
+                                      >${phosphorIcon("symbol", 14)}</button>`
+                                    : html`<button
+                                        type="button"
+                                        class="layer-control merge-down-btn"
+                                        data-help="layers.merge-down"
+                                        title=${canMergeDown ? "Merge Down" : "Merge Down (vector layers only)"}
+                                        aria-label="Merge Down"
+                                        ?disabled=${!canMergeDown}
+                                        @click=${(e: Event) => this.mergeDown(layer.id, e)}
+                                      >M</button>`}
                                 `}
                           </div>
                         </div>
@@ -3400,7 +3877,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                             (layer) => layer.id,
                             (layer) => html`
                               <div
-                                class="strip-row ${layer.id === activeLayerId ? "active" : ""} ${!isLayerEffectivelyVisible(layer, soloLayerId) ? "hidden" : ""} ${layer.locked ? "locked" : ""}"
+                                class="strip-row ${layer.id === activeLayerId ? "active" : ""} ${!isLayerEffectivelyVisible(layer, soloLayerId) ? "hidden" : ""} ${layer.locked ? "locked" : ""} ${layer.kind === "symbol" ? "symbol-layer" : ""}"
                                 data-layer-id=${layer.id}
                               >
                                 ${layer.kind === "audio"
@@ -3437,6 +3914,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
           ? this.renderFrameActionsPopover(this.frameSelection)
           : nothing}
         ${this.renderTagActionsPopover()}
+        ${this.renderGotoActionsPopover()}
+        ${this.renderTweenActionsPopover()}
       </div>
     `;
   }

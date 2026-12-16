@@ -2,37 +2,30 @@ import { html, css, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { PopupWindow } from "../primitives/popup-window";
 import { anchorPanelBelowTrigger, raisePanelZIndex } from "../primitives/panel-anchor";
-import { SYMBOL_PLAY_MODES, type SymbolPlayMode } from "../../document/symbols";
 
 export interface SymbolInstancePopupModel {
   symbolId: string;
   symbolName: string;
   duration: number;
   tags: Array<{ id: string; name: string; start: number; end: number }>;
-  mode: SymbolPlayMode;
   /** 0-based. */
   firstFrame: number;
+  /** 0–1. */
+  opacity: number;
   /** Other symbols this instance may swap to (cycles already filtered out). */
   swapCandidates: Array<{ id: string; name: string }>;
 }
 
 export interface InstancePlaybackDetail {
-  mode: SymbolPlayMode;
   firstFrame: number;
 }
-
-const MODE_LABEL: Record<SymbolPlayMode, string> = {
-  loop: "Loop",
-  once: "Play Once",
-  single: "Single Frame",
-};
 
 /**
  * Per-instance symbol settings, opened from the "Symbol…" contextual action
  * when exactly one instance is selected. Changes apply live; the host
  * snapshots history per change.
  *
- * Events: instance-playback-change ({ mode, firstFrame }), instance-swap
+ * Events: instance-playback-change ({ firstFrame }), instance-swap
  * ({ symbolId }), instance-edit, instance-reset-pivot.
  */
 @customElement("flipcel-symbol-instance-popup")
@@ -136,6 +129,16 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 6px;
     }
+
+    .opacity-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .opacity-row input[type="range"] {
+      width: 100%;
+    }
   `;
 
   @state() private model: SymbolInstancePopupModel | null = null;
@@ -165,10 +168,9 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
     if (!this.model) return;
     const maxFrame = Math.max(0, this.model.duration - 1);
     const next: InstancePlaybackDetail = {
-      mode: patch.mode ?? this.model.mode,
       firstFrame: Math.max(0, Math.min(maxFrame, Math.round(patch.firstFrame ?? this.model.firstFrame))),
     };
-    if (next.mode === this.model.mode && next.firstFrame === this.model.firstFrame) return;
+    if (next.firstFrame === this.model.firstFrame) return;
     this.model = { ...this.model, ...next };
     this.emit("instance-playback-change", next);
   }
@@ -216,19 +218,6 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
       <div class="name-row">
         <span class="name" title=${m.symbolName}>${m.symbolName}</span>
         <blocky-button flat @click=${() => (this.swapping = true)}>Swap</blocky-button>
-      </div>
-      <div class="mode-row">
-        ${SYMBOL_PLAY_MODES.map(
-          (mode) => html`
-            <blocky-button
-              flat
-              stretch
-              ?accent=${m.mode === mode}
-              @click=${() => this.setPlayback({ mode })}
-              >${MODE_LABEL[mode]}</blocky-button
-            >
-          `,
-        )}
       </div>
       <div class="frame-row">
         <span>First frame</span>
@@ -279,6 +268,28 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
             </select>
           `
         : nothing}
+      <div class="opacity-row">
+        <span>Opacity ${Math.round((m.opacity ?? 1) * 100)}%</span>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          .value=${String(Math.round((m.opacity ?? 1) * 100))}
+          data-interactive
+          @input=${(e: Event) => {
+            const v = Number((e.target as HTMLInputElement).value);
+            if (!Number.isFinite(v)) return;
+            this.model = { ...m, opacity: v / 100 };
+            this.emit("instance-opacity-change", { opacity: v / 100, commit: false });
+          }}
+          @change=${(e: Event) => {
+            const v = Number((e.target as HTMLInputElement).value);
+            if (!Number.isFinite(v)) return;
+            this.emit("instance-opacity-change", { opacity: v / 100, commit: true });
+          }}
+        />
+      </div>
       <div class="row">
         <blocky-button flat accent @click=${() => this.emit("instance-edit")}
           >Edit Symbol</blocky-button

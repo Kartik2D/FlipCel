@@ -93,7 +93,7 @@ export const symmetryStore = new Store<SymmetrySettings>(
 export const stageSelectedStore = new Store<boolean>(false);
 export const STAGE_LAYER_ID = "stage";
 
-export type LayerKind = "stage" | "regular" | "image" | "audio";
+export type LayerKind = "stage" | "regular" | "symbol" | "image" | "audio";
 
 export interface Layer {
   id: string;
@@ -102,15 +102,25 @@ export interface Layer {
   /** When true, art is visible but not selectable/drawable. */
   locked: boolean;
   kind?: LayerKind;
+  /** Symbol this layer places, when `kind === "symbol"`. */
+  symbolId?: string;
   /** Number of enabled shader FX on this layer (mirrors LayerTrack.fx). */
   fxCount?: number;
 }
 
-/** Vector layers accept drawing / select. Image and audio do not. */
+/** Vector layers accept drawing. Symbol, image, and audio do not. */
 export function isLayerDrawable(
   layer: Pick<Layer, "kind" | "locked">,
 ): boolean {
   return (layer.kind ?? "regular") === "regular" && !layer.locked;
+}
+
+/** Vector and symbol layers accept select / transform. Image and audio do not. */
+export function isLayerSelectable(
+  layer: Pick<Layer, "kind" | "locked">,
+): boolean {
+  const kind = layer.kind ?? "regular";
+  return (kind === "regular" || kind === "symbol") && !layer.locked;
 }
 
 export interface LayerState {
@@ -188,6 +198,7 @@ export interface SymbolLibraryEntry {
   thumbnail: string | null;
   /** False when placing it inside the symbol being edited would cycle. */
   placeable: boolean;
+  tags: Array<{ id: string; name: string; start: number; end: number; mode?: "loop" | "once" | "single" }>;
 }
 
 export const symbolLibraryStore = new Store<{ symbols: SymbolLibraryEntry[] }>({

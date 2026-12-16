@@ -241,7 +241,7 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
   "playback.lock-time": {
     id: "playback.lock-time",
     title: "Lock Time (LT)",
-    body: "Keeps the shot the same length when you change fps. 30 to 60, for example, turns each frame into a two-frame hold.",
+    body: "Keeps the shot the same length when you change fps. 30 to 60, for example, turns each frame into a two-frame hold. On, tweens step with the playhead. Off, tweens ease on every canvas frame.",
     section: "Playback",
   },
   "timeline.keyframe": {

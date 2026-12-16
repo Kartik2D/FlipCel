@@ -117,8 +117,7 @@ function exportFrameSvgString(opts: {
   for (const layerId of opts.trackIds) {
     const json = dm.getLayerContentAtFrame(layerId, opts.frame);
     if (!json || isImageContent(json)) continue;
-    const start = dm.getCoveringKeyframeFrame(layerId, opts.frame) ?? opts.frame;
-    body.push(contentToSvgPaths(json, palette, resolver, null, opts.frame - start));
+    body.push(contentToSvgPaths(json, palette, resolver, null, dm.getLayerPlaybackAtFrame(layerId, opts.frame)));
     jsons.push(json);
   }
 

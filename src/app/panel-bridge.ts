@@ -22,6 +22,8 @@ import type {
   FlipCelFunctionsPanel,
 } from "../ui/register";
 import { timelineStore } from "../document/document";
+import type { KeyframeTween } from "../document/keyframes";
+import type { GotoTarget, SymbolPlayMode } from "../document/symbols";
 import { resetAllShortcuts } from "../input/shortcuts";
 import { resetClientSettings } from "../state/client-settings";
 
@@ -145,10 +147,13 @@ export type PanelBridgeDeps = {
     end: number,
   ) => void;
   onKeyframeHoldToggle: (layerId: string, frame: number) => void;
+  onKeyframeTweenSet: (layerId: string, frame: number, tween: KeyframeTween | null) => void;
   onTagAdd: (start: number, end: number) => void;
   onTagRename: (id: string, name: string) => void;
   onTagRemove: (id: string) => void;
   onTagResize: (id: string, start: number, end: number) => void;
+  onTagModeChange: (id: string, mode: SymbolPlayMode) => void;
+  onGotoMarkerSet: (layerId: string, frame: number, target: GotoTarget | null) => void;
   onDurationSet: (frames: number) => void;
   onFrameRateChange: (rate: number) => void;
   onLayerAdd: (
@@ -393,6 +398,15 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
     const { frame, layerId } = (e as CustomEvent<{ frame: number; layerId: string }>).detail;
     deps.onKeyframeHoldToggle(layerId, frame);
   });
+  layersPanel.addEventListener("keyframe-tween-set", (e: Event) => {
+    const { layerId, frame, tween } = (
+      e as CustomEvent<{ layerId: string; frame: number; tween: KeyframeTween | null }>
+    ).detail;
+    deps.onKeyframeTweenSet(layerId, frame, tween);
+  });
+  layersPanel.addEventListener("symbol-edit", (e: Event) => {
+    deps.onSymbolEdit((e as CustomEvent<{ id: string }>).detail.id);
+  });
   layersPanel.addEventListener("tag-add", (e: Event) => {
     const { start, end } = (e as CustomEvent<{ start: number; end: number }>).detail;
     deps.onTagAdd(start, end);
@@ -410,6 +424,16 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
       e as CustomEvent<{ id: string; start: number; end: number }>
     ).detail;
     deps.onTagResize(id, start, end);
+  });
+  layersPanel.addEventListener("tag-mode-change", (e: Event) => {
+    const { id, mode } = (e as CustomEvent<{ id: string; mode: SymbolPlayMode }>).detail;
+    deps.onTagModeChange(id, mode);
+  });
+  layersPanel.addEventListener("goto-marker-set", (e: Event) => {
+    const { layerId, frame, target } = (
+      e as CustomEvent<{ layerId: string; frame: number; target: GotoTarget | null }>
+    ).detail;
+    deps.onGotoMarkerSet(layerId, frame, target);
   });
 
   // Layers panel events

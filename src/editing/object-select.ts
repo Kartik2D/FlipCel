@@ -98,6 +98,8 @@ export class SelectionController {
   private onLiveEditStart?: () => void;
   private onActivateLayer?: (layerId: string) => void;
   private onEnterInstance?: (instance: PlacedInstance, worldMatrix: Affine, layerId: string) => void;
+  /** After a duplicate, move symbol-instance copies onto fresh symbol layers. */
+  private onAfterDuplicate?: () => void;
 
   private renderer: StageRenderer;
   private camera: Camera;
@@ -183,6 +185,10 @@ export class SelectionController {
     this.onEnterInstance = callback;
   }
 
+  setAfterDuplicateCallback(callback: () => void): void {
+    this.onAfterDuplicate = callback;
+  }
+
   hasSelection(): boolean {
     return this.renderer.hasSelection();
   }
@@ -215,6 +221,7 @@ export class SelectionController {
     if (!this.hasSelection()) return false;
     if (this.didMove) this.onSnapshot?.();
     this.renderer.duplicateSelection(offsetX, offsetY);
+    this.onAfterDuplicate?.();
     this.didMove = false;
     this.noteLiveEditStarted();
     this.afterSelectionChanged();

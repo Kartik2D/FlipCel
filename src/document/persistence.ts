@@ -11,7 +11,7 @@ import type {
   SymbolDefinition,
 } from "./document";
 import { trackKind } from "./document";
-import { normalizeSymbol } from "./symbols";
+import { normalizeGotos, normalizeSymbol } from "./symbols";
 import { normalizeCustomShaders, normalizeFxList } from "../render/fx/types";
 import { DEFAULT_STAGE_HEIGHT, DEFAULT_STAGE_WIDTH } from "../state/index";
 import { AUTOSAVE_KEY, DOC_STORE, openDatabase } from "./assets";
@@ -51,11 +51,18 @@ function normalizeTrack(track: LayerTrack): LayerTrack {
         }
       : undefined;
   const fx = kind === "audio" ? undefined : normalizeFxList(track.fx);
+  const symbolId =
+    kind === "symbol" && typeof track.symbolId === "string" && track.symbolId
+      ? track.symbolId
+      : undefined;
+  const gotos = kind === "symbol" ? normalizeGotos(track.gotos, 9999) : [];
   return {
     ...track,
     kind,
     locked: !!track.locked,
     visible: track.visible !== false,
+    ...(symbolId ? { symbolId } : { symbolId: undefined }),
+    ...(gotos.length > 0 ? { gotos } : { gotos: undefined }),
     ...(audio ? { audio } : { audio: undefined }),
     ...(fx ? { fx } : { fx: undefined }),
   };

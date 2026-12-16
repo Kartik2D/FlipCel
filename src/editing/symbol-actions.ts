@@ -66,6 +66,7 @@ export function convertSelectionToSymbol(services: SymbolActionServices): string
     (a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0),
   );
 
+  const layers = layerStore.get().layers;
   const tracks: SymbolTrack[] = layerIds.map((layerId) => {
     const bucket = byLayer.get(layerId)!;
     // Merge all parts on this layer into one map, re-based on `origin`.
@@ -83,15 +84,28 @@ export function convertSelectionToSymbol(services: SymbolActionServices): string
       inst.matrix[4] -= origin.x;
       inst.matrix[5] -= origin.y;
     }
-    const json = encodeLayerContent(merged, instances);
+    const source = layers.find((l) => l.id === layerId);
+    const symbolKind = source?.kind === "symbol" && instances.length === 1 && merged.isEmpty();
+    const json = encodeLayerContent(merged, symbolKind ? [] : instances);
+    const symbolJson = symbolKind
+      ? encodeLayerContent(null, instances)
+      : json;
     merged.free();
+    const symbolId = symbolKind ? instances[0]?.symbol : undefined;
     return {
       id: generateLayerId(),
       name: renderer.getLayerName(layerId) ?? "Layer 1",
       visible: true,
       locked: false,
-      kind: "vector",
-      keyframes: [{ frameIndex: 0, contentId: documentManager.addContent(json), holdUntil: 0 }],
+      kind: symbolKind ? "symbol" : "vector",
+      ...(symbolId ? { symbolId } : {}),
+      keyframes: [
+        {
+          frameIndex: 0,
+          contentId: documentManager.addContent(symbolKind ? symbolJson : json),
+          holdUntil: 0,
+        },
+      ],
     };
   });
   const symbol = documentManager.createSymbol({ tracks, duration: 1, tags: [] });
@@ -100,12 +114,22 @@ export function convertSelectionToSymbol(services: SymbolActionServices): string
   renderer.deleteSelection();
   selectionController.discardSelection();
 
-  const targetLayerId = layerIds[layerIds.length - 1]!;
-  renderer.addInstanceToLayer(
-    targetLayerId,
-    { symbol: symbol.id, iid: newInstanceId(), mode: "loop", firstFrame: 0 },
-    origin,
-  );
+  const aboveLayerId = layerIds[layerIds.length - 1]!;
+  documentManager.placeSymbolOnNewLayer({
+    aboveLayerId,
+    name: symbol.name,
+    symbolId: symbol.id,
+    json: encodeLayerContent(null, [
+      {
+        symbol: symbol.id,
+        iid: newInstanceId(),
+        mode: "loop",
+        firstFrame: 0,
+        matrix: [1, 0, 0, 1, origin.x, origin.y],
+        pivot: { x: 0, y: 0 },
+      },
+    ]),
+  });
   selectionController.selectAtWorld(origin);
   historyManager.snapshot();
   return symbol.id;
@@ -122,11 +146,10 @@ export function placeSymbolInstance(
 ): boolean {
   const { documentManager, renderer, selectionController, historyManager, camera } =
     services;
-  if (!documentManager.getSymbol(symbolId)) return false;
+  const symbol = documentManager.getSymbol(symbolId);
+  if (!symbol) return false;
   const editing = documentManager.getEditingSymbolId();
   if (editing && documentManager.symbolWouldCycle(editing, symbolId)) return false;
-  const layerId = instanceTargetLayerId(renderer);
-  if (!layerId) return false;
 
   let point = world;
   if (!point) {
@@ -135,12 +158,25 @@ export function placeSymbolInstance(
     point = { x: Math.round(c.x), y: Math.round(c.y) };
   }
   selectionController.placeSelection();
-  const instance = renderer.addInstanceToLayer(
-    layerId,
-    { symbol: symbolId, iid: newInstanceId(), mode: "loop", firstFrame: 0 },
-    point,
-  );
-  if (!instance) return false;
+  const above =
+    instanceTargetLayerId(renderer) ??
+    [...layerStore.get().layers].reverse().find((l) => l.kind !== "stage")?.id ??
+    null;
+  documentManager.placeSymbolOnNewLayer({
+    aboveLayerId: above,
+    name: symbol.name,
+    symbolId,
+    json: encodeLayerContent(null, [
+      {
+        symbol: symbolId,
+        iid: newInstanceId(),
+        mode: "loop",
+        firstFrame: 0,
+        matrix: [1, 0, 0, 1, point.x, point.y],
+        pivot: { x: 0, y: 0 },
+      },
+    ]),
+  });
   selectionController.selectAtWorld(point);
   publishSelection(renderer);
   historyManager.snapshot();

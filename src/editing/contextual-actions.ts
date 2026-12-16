@@ -61,7 +61,10 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
   {
     id: "extract-layer",
     name: "Extract Layer",
-    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
+    isAvailable: (context) =>
+      context.tool === "select"
+      && context.selection.count > 0
+      && context.selection.instances.length !== context.selection.count,
     run: (_context, services) => {
       services.moveSelectionToNewLayer();
     },
