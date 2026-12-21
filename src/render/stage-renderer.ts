@@ -18,6 +18,7 @@ import {
   newInstanceId,
   resolveSymbolFrame,
   resolveTrackPlaybackAtFrame,
+  type ResolvedSymbolLayer,
   type SymbolInstanceData,
   type SymbolPlayback,
   type SymbolResolver,
@@ -27,13 +28,17 @@ import { parseImageContent } from "../document/image-content";
 import {
   VectorLayer,
   IDENTITY,
+  BoolOp,
   PaintMode,
   applyAffine,
   invertAffine,
   mulAffine,
   polygonRing,
   rectRing,
+  regionOpRings,
   ringsToPath2D,
+  silhouetteRings,
+  transformRing,
   translation,
   type Affine,
   type Bounds,
@@ -41,6 +46,7 @@ import {
   type Px,
   type Ring,
 } from "../vector/kernel";
+import { outlinePieces } from "../vector/rings";
 import {
   cloneInstance,
   contentCache,
@@ -55,6 +61,14 @@ import type { SelectionHandle } from "./selection-types";
 import { cloneFxEntry, type LayerFxEntry } from "./fx/types";
 import { computeFxWorldPadding, expandBuiltinPasses } from "./fx/builtins";
 import { LayerFxProcessor, shaderTimeDependencies, type FxPassInput } from "./fx/fx-processor";
+import {
+  overlappedTileRange,
+  visibleTileRange,
+  wrapPointToTile,
+  wrapRingsToTile,
+  wrapVectorLayerToTile,
+  type TileRect,
+} from "../geometry/tiling";
 
 export type { SelectionHandle, SelectionHandleId } from "./selection-types";
 
@@ -72,12 +86,71 @@ export interface Cell {
   instances: PlacedInstance[];
 }
 
+interface OutlineStyle {
+  thickness: number;
+  curve: number;
+  color: string;
+}
+
+function fxNum(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function outlinesOf(fx: readonly LayerFxEntry[] | undefined): OutlineStyle[] {
+  if (!fx) return [];
+  const out: OutlineStyle[] = [];
+  for (const e of fx) {
+    if (!e.enabled || e.shaderId !== "outline") continue;
+    const thickness = Math.max(0, fxNum(e.params.u_thickness, 4));
+    if (thickness < 0.05) continue;
+    const c = Array.isArray(e.params.u_color) ? e.params.u_color : [0, 0, 0];
+    const ch = (i: number) => Math.max(0, Math.min(255, Math.round((Number(c[i]) || 0) * 255)));
+    out.push({ thickness, curve: fxNum(e.params.u_curve, 0), color: `rgb(${ch(0)},${ch(1)},${ch(2)})` });
+  }
+  return out;
+}
+
+function outlineCacheKey(fx: readonly LayerFxEntry[] | undefined): string {
+  const styles = outlinesOf(fx);
+  return styles.length === 0 ? "" : styles.map((s) => `${s.thickness},${s.curve},${s.color}`).join(";");
+}
+
+function uniteRings(a: readonly Ring[], b: readonly Ring[]): Ring[] {
+  if (a.length === 0) return b as Ring[];
+  if (b.length === 0) return a as Ring[];
+  return regionOpRings(a, b, BoolOp.Union);
+}
+
+function movedRings(rings: readonly Ring[], m: Affine): Ring[] {
+  return rings.map((r) => transformRing(r, m));
+}
+
+function traceOutline(ctx: CanvasRenderingContext2D, pieces: readonly (readonly Px[])[]): void {
+  for (const poly of pieces) {
+    if (poly.length < 3) continue;
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+    ctx.closePath();
+  }
+}
+
 const FX_MAX_DIM = 2048;
 const FX_MAX_PIXELS = 2048 * 1536;
 const FX_SIZE_QUANTUM = 64;
 
 interface LayerFxCache {
   key: string;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  rx: number;
+  ry: number;
+  worldW: number;
+  worldH: number;
+  pw: number;
+  ph: number;
+}
+
+interface SymbolFxStamp {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   rx: number;
@@ -277,8 +350,10 @@ export class StageRenderer {
   private resolver: SymbolResolver = NULL_RESOLVER;
   private shaderResolver: (shaderId: string) => string | null = () => null;
   private fxProcessor = new LayerFxProcessor();
-  private fxScratch: HTMLCanvasElement | null = null;
-  private fxScratchCtx: CanvasRenderingContext2D | null = null;
+  /** Depth-indexed so a symbol layer FX pass can nest inside another. */
+  private fxScratches: HTMLCanvasElement[] = [];
+  private fxScratchDepth = 0;
+  private symbolFxCache = new Map<string, SymbolFxStamp>();
   private timelineFrame = 0;
   private timelineTime = 0;
   private layerPlayback = new Map<string, SymbolPlayback>();
@@ -292,6 +367,10 @@ export class StageRenderer {
   /** Bumped when symbol definitions change (instance bounds depend on them). */
   private symbolEpoch = 0;
   private onAfterRender: (() => void) | null = null;
+  /** Canonical tile while symbol tiled mode is on. Null repeats nothing. */
+  private tileRect: TileRect | null = null;
+  private tileScratch: HTMLCanvasElement | null = null;
+  private tileScratchCtx: CanvasRenderingContext2D | null = null;
 
   constructor(canvas: HTMLCanvasElement, config: CanvasConfig) {
     this.canvas = canvas;
@@ -400,6 +479,53 @@ export class StageRenderer {
   setCamera(camera: Camera): void {
     this.camera = camera;
     this.requestRender();
+  }
+
+  setTileRect(rect: TileRect | null): void {
+    const prev = this.tileRect;
+    if (
+      prev === rect ||
+      (prev &&
+        rect &&
+        prev.x === rect.x &&
+        prev.y === rect.y &&
+        prev.width === rect.width &&
+        prev.height === rect.height)
+    ) {
+      return;
+    }
+    this.tileRect = rect ? { ...rect } : null;
+    this.requestRender();
+  }
+
+  getTileRect(): TileRect | null {
+    return this.tileRect;
+  }
+
+  private wrapWorld(world: Px): Px {
+    return this.tileRect ? wrapPointToTile(world, this.tileRect).wrapped : world;
+  }
+
+  /** World bounds of the device rectangle under `view` (world → device). */
+  private worldBoundsForView(view: Affine, width: number, height: number): Bounds {
+    const inv = invertAffine(view);
+    const corners = [
+      applyAffine(inv, { x: 0, y: 0 }),
+      applyAffine(inv, { x: width, y: 0 }),
+      applyAffine(inv, { x: width, y: height }),
+      applyAffine(inv, { x: 0, y: height }),
+    ];
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const p of corners) {
+      if (p.x < x0) x0 = p.x;
+      if (p.y < y0) y0 = p.y;
+      if (p.x > x1) x1 = p.x;
+      if (p.y > y1) y1 = p.y;
+    }
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   }
 
   applyCamera(): void {
@@ -899,6 +1025,7 @@ export class StageRenderer {
 
   /** Topmost face or instance under a world point. */
   hitTest(world: Px, scope: SelectLayerScope = "all"): Hit | null {
+    world = this.wrapWorld(world);
     for (const layer of this.selectableLayersTopFirst(scope, this.selectableFilter)) {
       for (let ci = layer.cells.length - 1; ci >= 0; ci--) {
         const cell = layer.cells[ci];
@@ -920,12 +1047,14 @@ export class StageRenderer {
   /** Face hit ignoring lock state (fill tools on the active layer). */
   faceFillAt(world: Px, layerId = this.activeLayerId): number {
     if (!layerId) return 0;
+    world = this.wrapWorld(world);
     const cell = this.targetCell(layerId);
     return cell ? cell.art.faceAt(world) : 0;
   }
 
   /** Topmost visible color under a point (eyedropper). Same order as `drawScene`. */
   colorAt(world: Px): string | null {
+    world = this.wrapWorld(world);
     for (const id of [...this.order].reverse()) {
       const layer = this.layers.get(id);
       if (!layer || !layer.visible || layer.imageAsset) continue;
@@ -997,6 +1126,7 @@ export class StageRenderer {
 
   /** Is `world` over the floating selection, and not covered by a higher layer? */
   selectionContains(world: Px): boolean {
+    world = this.wrapWorld(world);
     const order = this.order;
     for (const p of this.shownSelection()) {
       const local = applyAffine(invertAffine(p.xf), world);
@@ -1040,7 +1170,7 @@ export class StageRenderer {
 
   /** Lift the face / instance under `world`. Returns false when nothing hit. */
   liftAt(world: Px, scope: SelectLayerScope = "all"): Hit | null {
-    const hit = this.hitTest(world, scope);
+    const hit = this.hitTest(this.wrapWorld(world), scope);
     if (!hit) return null;
     const layer = this.layers.get(hit.layerId)!;
     const cell = layer.cells.find((c) => c.frame === hit.cellFrame)!;
@@ -1062,6 +1192,24 @@ export class StageRenderer {
   liftInPolygon(poly: Px[], scope: SelectLayerScope = "all", targetCellOnly = false): boolean {
     const ring = polygonRing(poly);
     if (!ring) return false;
+    const tile = this.tileRect;
+    const splitRings = tile ? wrapRingsToTile([ring], tile) : [ring];
+    let polyRange: ReturnType<typeof overlappedTileRange> | null = null;
+    if (tile) {
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -Infinity;
+      let y1 = -Infinity;
+      for (const p of poly) {
+        if (p.x < x0) x0 = p.x;
+        if (p.y < y0) y0 = p.y;
+        if (p.x > x1) x1 = p.x;
+        if (p.y > y1) y1 = p.y;
+      }
+      if (x0 !== Infinity) {
+        polyRange = overlappedTileRange({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, tile);
+      }
+    }
     let any = false;
     for (const layer of this.selectableLayersTopFirst(scope, this.selectableFilter)) {
       const target = targetCellOnly ? this.targetCell(layer.id) : null;
@@ -1072,11 +1220,25 @@ export class StageRenderer {
         for (const inst of cell.instances) {
           const b = this.instanceBounds(inst, 0);
           const c = b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : applyAffine(inst.matrix, inst.pivot);
-          (pointInPolygon(c, poly) ? taken : keep).push(inst);
+          let inside = pointInPolygon(c, poly);
+          if (!inside && tile && polyRange) {
+            for (let ky = polyRange.minKy; ky <= polyRange.maxKy && !inside; ky++) {
+              for (let kx = polyRange.minKx; kx <= polyRange.maxKx; kx++) {
+                if (pointInPolygon(
+                  { x: c.x + kx * tile.width, y: c.y + ky * tile.height },
+                  poly,
+                )) {
+                  inside = true;
+                  break;
+                }
+              }
+            }
+          }
+          (inside ? taken : keep).push(inst);
         }
         let lifted: VectorLayer | null = null;
-        if (!cell.art.isEmpty()) {
-          lifted = cell.art.splitOff([ring]);
+        if (!cell.art.isEmpty() && splitRings.length > 0) {
+          lifted = cell.art.splitOff(splitRings);
           if (lifted.isEmpty()) {
             lifted.free();
             lifted = null;
@@ -1159,9 +1321,35 @@ export class StageRenderer {
           continue;
         }
       }
-      cell.art.stamp(p.base, p.xf);
-      for (const inst of p.instances) {
-        cell.instances.push({ ...inst, matrix: mulAffine(p.xf, inst.matrix) });
+      const tile = this.tileRect;
+      if (tile && (!p.base.isEmpty() || p.instances.length > 0)) {
+        if (!p.base.isEmpty()) {
+          const moved = p.base.clone();
+          try {
+            moved.transform(p.xf);
+            const wrapped = wrapVectorLayerToTile(moved, tile);
+            try {
+              cell.art.stamp(wrapped, IDENTITY);
+            } finally {
+              wrapped.free();
+            }
+          } finally {
+            moved.free();
+          }
+        }
+        for (const inst of p.instances) {
+          const m = mulAffine(p.xf, inst.matrix);
+          const wrapped = wrapPointToTile({ x: m[4], y: m[5] }, tile).wrapped;
+          cell.instances.push({
+            ...inst,
+            matrix: [m[0], m[1], m[2], m[3], wrapped.x, wrapped.y],
+          });
+        }
+      } else {
+        cell.art.stamp(p.base, p.xf);
+        for (const inst of p.instances) {
+          cell.instances.push({ ...inst, matrix: mulAffine(p.xf, inst.matrix) });
+        }
       }
       p.base.free();
       layer.dirty = true;
@@ -1303,22 +1491,28 @@ export class StageRenderer {
     return acc;
   }
 
-  selectionScreenBounds(): Bounds | null {
+  selectionScreenBounds(tileOffset: Px = { x: 0, y: 0 }): Bounds | null {
     const b = this.partsBounds(this.shownSelection());
     if (!b) return null;
-    const sb = transformBounds(b, this.cameraMatrix());
-    return sb;
+    const shifted =
+      tileOffset.x === 0 && tileOffset.y === 0
+        ? b
+        : { x: b.x + tileOffset.x, y: b.y + tileOffset.y, width: b.width, height: b.height };
+    return transformBounds(shifted, this.cameraMatrix());
   }
 
   /** Rotation pivot: single instance → its pivot; else bounds centre. */
-  selectionPivotWorld(): Px | null {
+  selectionPivotWorld(tileOffset: Px = { x: 0, y: 0 }): Px | null {
     const insts = this.selectionInstances();
     if (insts.length === 1 && this.selection.length === 1 && this.selection[0].base.isEmpty()) {
       const p = this.selection[0];
-      return applyAffine(mulAffine(p.xf, insts[0].matrix), insts[0].pivot);
+      const w = applyAffine(mulAffine(p.xf, insts[0].matrix), insts[0].pivot);
+      return { x: w.x + tileOffset.x, y: w.y + tileOffset.y };
     }
     const b = this.selectionBounds();
-    return b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+    return b
+      ? { x: b.x + b.width / 2 + tileOffset.x, y: b.y + b.height / 2 + tileOffset.y }
+      : null;
   }
 
   /** The single selected instance (pivot handle, instance panel). */
@@ -1586,13 +1780,105 @@ export class StageRenderer {
   }
 
   /** Draw the whole scene with a given world→device matrix. */
-  drawScene(ctx: CanvasRenderingContext2D, view: Affine, opts: { skipChrome?: boolean; skipGhosts?: boolean; layerIds?: Set<string> } = {}): void {
+  drawScene(
+    ctx: CanvasRenderingContext2D,
+    view: Affine,
+    opts: { skipChrome?: boolean; skipGhosts?: boolean; layerIds?: Set<string>; skipTiling?: boolean } = {},
+  ): void {
     const zoom = Math.hypot(view[0], view[1]) || 1;
-
-    if (this.backdrop && !opts.skipGhosts) {
-      for (const b of this.backdrop.below) this.drawContent(ctx, b.json, mulAffine(view, b.xf), b.elapsed, 0, 0.3);
+    const tile = this.tileRect;
+    if (tile && !opts.skipTiling) {
+      this.drawTiledScene(ctx, view, zoom, opts, tile);
+    } else {
+      if (this.backdrop && !opts.skipGhosts) {
+        for (const b of this.backdrop.below) this.drawContent(ctx, b.json, mulAffine(view, b.xf), b.elapsed, 0, 0.3);
+      }
+      this.drawSceneLayers(ctx, view, zoom, opts, null);
+      if (this.backdrop && !opts.skipGhosts) {
+        for (const b of this.backdrop.above) this.drawContent(ctx, b.json, mulAffine(view, b.xf), b.elapsed, 0, 0.3);
+      }
     }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
 
+  /** Repeat the canonical tile across the visible world. Backdrop is omitted. */
+  private drawTiledScene(
+    ctx: CanvasRenderingContext2D,
+    view: Affine,
+    zoom: number,
+    opts: { skipChrome?: boolean; skipGhosts?: boolean; layerIds?: Set<string> },
+    tile: TileRect,
+  ): void {
+    const world = this.worldBoundsForView(view, ctx.canvas.width, ctx.canvas.height);
+    const range = visibleTileRange(world, tile);
+    const cols = range.maxKx - range.minKx + 1;
+    const rows = range.maxKy - range.minKy + 1;
+    const tileCount = cols * rows;
+    const tileDevW = Math.ceil(tile.width * zoom);
+    const tileDevH = Math.ceil(tile.height * zoom);
+    const useScratch =
+      tileCount > 16 && tileDevW >= 1 && tileDevH >= 1 && tileDevW <= 1024 && tileDevH <= 1024;
+    if (useScratch) {
+      const scratch = this.ensureTileScratch(tileDevW, tileDevH);
+      if (scratch && this.tileScratch) {
+        const sx = tileDevW / tile.width;
+        const sy = tileDevH / tile.height;
+        const localView: Affine = [sx, 0, 0, sy, -tile.x * sx, -tile.y * sy];
+        this.drawSceneLayers(scratch, localView, Math.hypot(sx, 0) || 1, opts, tile);
+        scratch.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
+        for (let ky = range.minKy; ky <= range.maxKy; ky++) {
+          for (let kx = range.minKx; kx <= range.maxKx; kx++) {
+            ctx.drawImage(
+              this.tileScratch,
+              tile.x + kx * tile.width,
+              tile.y + ky * tile.height,
+              tile.width,
+              tile.height,
+            );
+          }
+        }
+        return;
+      }
+    }
+    for (let ky = range.minKy; ky <= range.maxKy; ky++) {
+      for (let kx = range.minKx; kx <= range.maxKx; kx++) {
+        const shifted = mulAffine(view, translation(kx * tile.width, ky * tile.height));
+        ctx.save();
+        ctx.setTransform(shifted[0], shifted[1], shifted[2], shifted[3], shifted[4], shifted[5]);
+        ctx.beginPath();
+        ctx.rect(tile.x, tile.y, tile.width, tile.height);
+        ctx.clip();
+        this.drawSceneLayers(ctx, shifted, zoom, opts, tile);
+        ctx.restore();
+      }
+    }
+  }
+
+  private ensureTileScratch(w: number, h: number): CanvasRenderingContext2D | null {
+    if (!this.tileScratch) {
+      this.tileScratch = document.createElement("canvas");
+      this.tileScratchCtx = this.tileScratch.getContext("2d");
+    }
+    if (!this.tileScratchCtx) return null;
+    if (this.tileScratch.width !== w || this.tileScratch.height !== h) {
+      this.tileScratch.width = w;
+      this.tileScratch.height = h;
+    } else {
+      this.tileScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.tileScratchCtx.clearRect(0, 0, w, h);
+    }
+    return this.tileScratchCtx;
+  }
+
+  /** Layers, ghosts, and (when tiled) the floating selection folded into `tileClip`. */
+  private drawSceneLayers(
+    ctx: CanvasRenderingContext2D,
+    view: Affine,
+    zoom: number,
+    opts: { skipGhosts?: boolean; layerIds?: Set<string> },
+    tileClip: TileRect | null,
+  ): void {
     const activeIndex = this.activeLayerId ? this.order.indexOf(this.activeLayerId) : -1;
     const filledGhosts = !this.ghostOutline && this.ghosts.length > 0 && !opts.skipGhosts;
 
@@ -1602,6 +1888,7 @@ export class StageRenderer {
       if (opts.layerIds && !opts.layerIds.has(id)) return;
       if (filledGhosts && index === Math.max(0, activeIndex)) this.drawGhosts(ctx, view, zoom);
       const elapsed = this.getLayerPlayback(id);
+      const outline = outlinesOf(layer.fx);
       const drawLayer = (target: CanvasRenderingContext2D, layerView: Affine, layerZoom: number) => {
         if (layer.imageAsset) {
           this.drawImage(target, layerView, layer.imageAsset);
@@ -1609,28 +1896,40 @@ export class StageRenderer {
         }
         for (const cell of layer.cells) {
           target.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
+          this.paintOutline(target, silhouetteRings(cell.art), outline);
           this.drawArt(target, cell.art, layerZoom, 1);
-          for (const inst of cell.instances) this.drawInstance(target, inst, layerView, elapsed, 0, 1);
+          for (const inst of cell.instances) this.drawInstance(target, inst, layerView, elapsed, 0, 1, null, outline);
         }
-        // Lifted art stays in this layer's slot. The outline is chrome, above everything.
         for (const p of this.shownSelection()) {
           if (p.layerId !== id) continue;
-          const m = mulAffine(layerView, p.xf);
-          target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-          this.drawArt(target, p.base, layerZoom, 1);
-          for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1);
+          if (!tileClip) {
+            const m = mulAffine(layerView, p.xf);
+            target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+            this.paintOutline(target, silhouetteRings(p.base), outline);
+            this.drawArt(target, p.base, layerZoom, 1);
+            for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1, null, outline);
+            continue;
+          }
+          const b = this.partBounds(p, elapsed);
+          const range = b
+            ? overlappedTileRange(b, tileClip)
+            : { minKx: 0, maxKx: 0, minKy: 0, maxKy: 0 };
+          for (let ky = range.minKy; ky <= range.maxKy; ky++) {
+            for (let kx = range.minKx; kx <= range.maxKx; kx++) {
+              const fold = translation(-kx * tileClip.width, -ky * tileClip.height);
+              const m = mulAffine(layerView, mulAffine(fold, p.xf));
+              target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+              this.paintOutline(target, silhouetteRings(p.base), outline);
+              this.drawArt(target, p.base, layerZoom, 1);
+              for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1, null, outline);
+            }
+          }
         }
       };
       this.drawCachedLayerWithFx(ctx, layer, elapsed, drawLayer, view, zoom, this.timelineTime, this.timelineFrame);
     });
     if (filledGhosts && activeIndex < 0) this.drawGhosts(ctx, view, zoom);
-
     if (this.ghostOutline && !opts.skipGhosts) this.drawGhosts(ctx, view, zoom);
-
-    if (this.backdrop && !opts.skipGhosts) {
-      for (const b of this.backdrop.above) this.drawContent(ctx, b.json, mulAffine(view, b.xf), b.elapsed, 0, 0.3);
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   private resolveEnabledPasses(fx: readonly LayerFxEntry[]): FxPassInput[] {
@@ -1645,6 +1944,8 @@ export class StageRenderer {
             code: pass.code,
             params: entry.params,
             samplePrevInput: pass.samplePrevInput,
+            sampleSource: pass.sampleSource,
+            holdSource: pass.holdSource,
           });
         }
         continue;
@@ -1656,19 +1957,30 @@ export class StageRenderer {
     return passes;
   }
 
-  private ensureFxScratch(w: number, h: number): CanvasRenderingContext2D | null {
-    if (!this.fxScratch) {
-      this.fxScratch = document.createElement("canvas");
-      this.fxScratchCtx = this.fxScratch.getContext("2d");
+  private borrowFxScratch(
+    w: number,
+    h: number,
+  ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+    if (typeof document === "undefined") return null;
+    let canvas = this.fxScratches[this.fxScratchDepth];
+    if (!canvas) {
+      canvas = document.createElement("canvas");
+      this.fxScratches[this.fxScratchDepth] = canvas;
     }
-    if (!this.fxScratchCtx) return null;
-    if (this.fxScratch.width !== w || this.fxScratch.height !== h) {
-      this.fxScratch.width = w;
-      this.fxScratch.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
     }
-    this.fxScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
-    this.fxScratchCtx.clearRect(0, 0, w, h);
-    return this.fxScratchCtx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    this.fxScratchDepth++;
+    return { canvas, ctx };
+  }
+
+  private releaseFxScratch(): void {
+    this.fxScratchDepth = Math.max(0, this.fxScratchDepth - 1);
   }
 
   private getFxLayerBounds(layer: StageLayer, elapsed: SymbolPlayback | number, stageW: number, stageH: number): Bounds | null {
@@ -1759,7 +2071,7 @@ export class StageRenderer {
     }
 
     const timeKey = `${usesTime ? time : ""}|${usesFrame ? frame : ""}`;
-    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${contentKey}|${passKey}`;
+    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${contentKey}|${passKey}|ol${outlineCacheKey(layer.fx)}`;
   }
 
   private drawCachedLayerWithFx(
@@ -1835,23 +2147,24 @@ export class StageRenderer {
 
     let cache = layer.fxCache;
     if (!cache || cache.key !== key) {
-      const scratchCtx = this.ensureFxScratch(pw, ph);
-      if (!scratchCtx || !this.fxScratch) {
+      const borrowed = this.borrowFxScratch(pw, ph);
+      if (!borrowed) {
         drawInto(targetCtx, view, zoom);
         return;
       }
+      try {
       const localView: Affine = [scale, 0, 0, scale, -rx * scale, -ry * scale];
-      drawInto(scratchCtx, localView, scale);
-      scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+      drawInto(borrowed.ctx, localView, scale);
+      borrowed.ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-      const processed = this.fxProcessor.apply(this.fxScratch, passes, {
+      const processed = this.fxProcessor.apply(borrowed.canvas, passes, {
         time,
         frame,
         view: localView,
         stageWidth: stage.width,
         stageHeight: stage.height,
       });
-      const src = processed ?? this.fxScratch;
+      const src = processed ?? borrowed.canvas;
 
       if (!cache) {
         const canvas = document.createElement("canvas");
@@ -1884,6 +2197,9 @@ export class StageRenderer {
       cache.worldH = worldH;
       cache.pw = pw;
       cache.ph = ph;
+      } finally {
+        this.releaseFxScratch();
+      }
     }
 
     targetCtx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
@@ -1905,23 +2221,27 @@ export class StageRenderer {
     }
     const w = targetCtx.canvas.width;
     const h = targetCtx.canvas.height;
-    const scratchCtx = this.ensureFxScratch(w, h);
-    if (!scratchCtx || !this.fxScratch) {
+    const borrowed = this.borrowFxScratch(w, h);
+    if (!borrowed) {
       drawInto(targetCtx);
       return;
     }
-    drawInto(scratchCtx);
-    scratchCtx.setTransform(1, 0, 0, 1, 0, 0);
-    const stage = stageStore.get();
-    const processed = this.fxProcessor.apply(this.fxScratch, passes, {
-      time,
-      frame,
-      view,
-      stageWidth: stage.width,
-      stageHeight: stage.height,
-    });
-    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
-    targetCtx.drawImage(processed ?? this.fxScratch, 0, 0, w, h, 0, 0, w, h);
+    try {
+      drawInto(borrowed.ctx);
+      borrowed.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const stage = stageStore.get();
+      const processed = this.fxProcessor.apply(borrowed.canvas, passes, {
+        time,
+        frame,
+        view,
+        stageWidth: stage.width,
+        stageHeight: stage.height,
+      });
+      targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+      targetCtx.drawImage(processed ?? borrowed.canvas, 0, 0, w, h, 0, 0, w, h);
+    } finally {
+      this.releaseFxScratch();
+    }
   }
 
   /** Draw a content string with an optional per-layer FX chain (offscreen export). */
@@ -1936,7 +2256,7 @@ export class StageRenderer {
   ): void {
     this.drawUncachedWithFx(
       ctx,
-      (target) => this.drawContent(target, json, view, elapsed, 0, 1),
+      (target) => this.drawContent(target, json, view, elapsed, 0, 1, null, outlinesOf(fx)),
       view,
       fx,
       time,
@@ -1948,15 +2268,82 @@ export class StageRenderer {
   drawFillScope(ctx: CanvasRenderingContext2D, view: Affine, scope: SelectLayerScope): void {
     const layers = this.selectableLayersTopFirst(scope, this.selectableFilter).reverse();
     const zoom = Math.hypot(view[0], view[1]) || 1;
-    for (const layer of layers) {
-      ctx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
-      for (const cell of layer.cells) {
-        this.drawArt(ctx, cell.art, zoom, 1);
-        for (const inst of cell.instances) this.drawInstance(ctx, inst, view, this.getLayerPlayback(layer.id), 0, 1);
-        ctx.setTransform(view[0], view[1], view[2], view[3], view[4], view[5]);
+    const paintLayers = (layerView: Affine) => {
+      for (const layer of layers) {
+        ctx.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
+        for (const cell of layer.cells) {
+          this.drawArt(ctx, cell.art, zoom, 1);
+          for (const inst of cell.instances) {
+            this.drawInstance(ctx, inst, layerView, this.getLayerPlayback(layer.id), 0, 1);
+          }
+          ctx.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
+        }
+      }
+    };
+    const tile = this.tileRect;
+    if (!tile) {
+      paintLayers(view);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return;
+    }
+    const world = this.worldBoundsForView(view, ctx.canvas.width, ctx.canvas.height);
+    const range = visibleTileRange(world, tile);
+    for (let ky = range.minKy; ky <= range.maxKy; ky++) {
+      for (let kx = range.minKx; kx <= range.maxKx; kx++) {
+        const shifted = mulAffine(view, translation(kx * tile.width, ky * tile.height));
+        ctx.save();
+        ctx.setTransform(shifted[0], shifted[1], shifted[2], shifted[3], shifted[4], shifted[5]);
+        ctx.beginPath();
+        ctx.rect(tile.x, tile.y, tile.width, tile.height);
+        ctx.clip();
+        paintLayers(shifted);
+        ctx.restore();
       }
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  private paintOutline(ctx: CanvasRenderingContext2D, rings: readonly Ring[], styles: readonly OutlineStyle[]): void {
+    if (styles.length === 0 || rings.length === 0) return;
+    const prev = ctx.fillStyle;
+    for (const style of styles) {
+      ctx.beginPath();
+      let any = false;
+      for (const ring of rings) {
+        const pieces = outlinePieces(ring, style.thickness, style.curve);
+        if (pieces.length === 0) continue;
+        any = true;
+        traceOutline(ctx, pieces);
+      }
+      if (!any) continue;
+      ctx.fillStyle = style.color;
+      ctx.fill("nonzero");
+    }
+    ctx.fillStyle = prev;
+  }
+
+  /** Symbol geometry in the instance's local space. */
+  private instanceLocalRings(inst: PlacedInstance, elapsed: SymbolPlayback | number, depth: number): Ring[] {
+    if (depth >= MAX_SYMBOL_DEPTH) return [];
+    const symbol = this.resolver.getSymbol(inst.symbol);
+    if (!symbol) return [];
+    const frame = childFrameFor(inst, elapsed, symbol);
+    let rings: Ring[] = [];
+    for (const l of resolveSymbolFrame(symbol, frame, this.resolver, false)) {
+      rings = uniteRings(rings, this.resolvedLocalRings(l, depth + 1));
+    }
+    return rings;
+  }
+
+  private resolvedLocalRings(l: ResolvedSymbolLayer, depth: number): Ring[] {
+    if (depth >= MAX_SYMBOL_DEPTH) return [];
+    if (l.instance) return movedRings(this.instanceLocalRings(l.instance, l.playback, depth), l.instance.matrix);
+    const { layer, content } = contentCache.get(l.json);
+    let rings: Ring[] = layer && !layer.isEmpty() ? silhouetteRings(layer) : [];
+    for (const inst of content.instances) {
+      rings = uniteRings(rings, movedRings(this.instanceLocalRings(inst, l.playback, depth), inst.matrix));
+    }
+    return rings;
   }
 
   private drawArt(ctx: CanvasRenderingContext2D, art: VectorLayer, zoom: number, alpha: number, tint: string | null = null): void {
@@ -2005,7 +2392,16 @@ export class StageRenderer {
     return scratch;
   }
 
-  private drawInstance(ctx: CanvasRenderingContext2D, inst: PlacedInstance, parent: Affine, elapsed: SymbolPlayback | number, depth: number, alpha: number, tint: string | null = null): void {
+  private drawInstance(
+    ctx: CanvasRenderingContext2D,
+    inst: PlacedInstance,
+    parent: Affine,
+    elapsed: SymbolPlayback | number,
+    depth: number,
+    alpha: number,
+    tint: string | null = null,
+    outline: readonly OutlineStyle[] | null = null,
+  ): void {
     if (depth >= MAX_SYMBOL_DEPTH) return;
     const opacity = inst.opacity ?? 1;
     if (opacity <= 0) return;
@@ -2016,7 +2412,7 @@ export class StageRenderer {
         try {
           const flat: PlacedInstance = { ...inst };
           delete flat.opacity;
-          this.drawInstance(sctx, flat, parent, elapsed, depth, 1, null);
+          this.drawInstance(sctx, flat, parent, elapsed, depth, 1, null, outline);
           const prev = ctx.globalAlpha;
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.globalAlpha = alpha * opacity;
@@ -2033,20 +2429,207 @@ export class StageRenderer {
     const frame = childFrameFor(inst, elapsed, symbol);
     const m = mulAffine(parent, inst.matrix);
     const fade = tint ? alpha : alpha * opacity;
+    if (outline && outline.length > 0 && !tint) {
+      ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+      const prev = ctx.globalAlpha;
+      ctx.globalAlpha = fade;
+      this.paintOutline(ctx, this.instanceLocalRings(inst, elapsed, depth), outline);
+      ctx.globalAlpha = prev;
+    }
     for (const l of resolveSymbolFrame(symbol, frame, this.resolver, false)) {
-      if (l.instance) {
-        this.drawInstance(ctx, l.instance, m, l.playback, depth + 1, fade, tint);
-      } else {
-        this.drawContent(ctx, l.json, m, l.playback, depth + 1, fade, tint);
-      }
+      this.drawResolvedSymbolLayer(ctx, l, m, depth, fade, tint);
     }
   }
 
+  private drawResolvedSymbolLayer(
+    ctx: CanvasRenderingContext2D,
+    l: ResolvedSymbolLayer,
+    m: Affine,
+    depth: number,
+    alpha: number,
+    tint: string | null,
+  ): void {
+    const own = tint ? null : outlinesOf(l.fx);
+    const passes = !tint && l.fx ? this.resolveEnabledPasses(l.fx) : [];
+    if (passes.length === 0) {
+      if (l.instance) this.drawInstance(ctx, l.instance, m, l.playback, depth + 1, alpha, tint, own);
+      else this.drawContent(ctx, l.json, m, l.playback, depth + 1, alpha, tint, own);
+      return;
+    }
+    this.drawSymbolLayerWithFx(ctx, l, m, depth, alpha, passes, own ?? []);
+  }
+
+  private resolvedLayerBounds(l: ResolvedSymbolLayer, depth: number): Bounds | null {
+    if (l.instance) return this.instanceBounds(l.instance, depth, l.playback);
+    const { layer, content } = contentCache.get(l.json);
+    let acc: Bounds | null = layer?.bounds() ?? null;
+    for (const inst of content.instances) {
+      acc = boundsUnion(acc, this.instanceBounds(inst, depth, l.playback));
+    }
+    return acc;
+  }
+
+  private symbolFxKey(
+    l: ResolvedSymbolLayer,
+    passes: readonly FxPassInput[],
+    rx: number,
+    ry: number,
+    pw: number,
+    ph: number,
+    scale: number,
+  ): string {
+    let usesTime = false;
+    let usesFrame = false;
+    let passKey = "";
+    for (const pass of passes) {
+      const deps = shaderTimeDependencies(pass.code);
+      if (deps.usesTime) usesTime = true;
+      if (deps.usesFrame) usesFrame = true;
+      passKey += `#${pass.code.length}:${pass.code}`;
+      for (const k of Object.keys(pass.params).sort()) {
+        const v = pass.params[k];
+        passKey += `,${k}=${Array.isArray(v) ? v.join("/") : String(v)}`;
+      }
+    }
+    const inst = l.instance;
+    const instKey = inst
+      ? `${inst.symbol}:${inst.mode}:${inst.firstFrame}:${inst.opacity ?? 1}:${inst.matrix.join(",")}`
+      : "";
+    const nested = !!inst || l.json.includes('"symbol":');
+    const anim = nested ? `@${this.symbolEpoch}:${playbackStamp(l.playback)}` : "";
+    const timeKey = `${usesTime ? this.timelineTime : ""}|${usesFrame ? this.timelineFrame : ""}`;
+    return `${l.contentId}|${instKey}${anim}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${passKey}|ol${outlineCacheKey(l.fx)}`;
+  }
+
+  /** Rasterize one symbol layer in local space, run its FX, and blit through `m`. */
+  private drawSymbolLayerWithFx(
+    ctx: CanvasRenderingContext2D,
+    l: ResolvedSymbolLayer,
+    m: Affine,
+    depth: number,
+    alpha: number,
+    passes: readonly FxPassInput[],
+    outline: readonly OutlineStyle[],
+  ): void {
+    const stage = stageStore.get();
+    const rawBounds = this.resolvedLayerBounds(l, depth + 1);
+    const pad = computeFxWorldPadding(l.fx ?? [], stage.width, stage.height);
+    if (!rawBounds && !pad.hasCustom) return;
+
+    const minMargin = 4;
+    let rect: Bounds | null = rawBounds
+      ? {
+          x: rawBounds.x - Math.max(minMargin, pad.left),
+          y: rawBounds.y - Math.max(minMargin, pad.top),
+          width: rawBounds.width + Math.max(minMargin, pad.left) + Math.max(minMargin, pad.right),
+          height: rawBounds.height + Math.max(minMargin, pad.top) + Math.max(minMargin, pad.bottom),
+        }
+      : null;
+    if (pad.hasCustom) {
+      rect = boundsUnion(rect, { x: 0, y: 0, width: stage.width, height: stage.height });
+    }
+    if (!rect) return;
+
+    const rx = Math.floor(rect.x);
+    const ry = Math.floor(rect.y);
+    const needW = Math.max(1, Math.ceil(rect.x + rect.width) - rx);
+    const needH = Math.max(1, Math.ceil(rect.y + rect.height) - ry);
+    const zoom = Math.hypot(m[0], m[1]) || 1;
+    const scale = this.fxLodScale(zoom, needW, needH);
+    const pw = Math.min(
+      FX_MAX_DIM,
+      Math.max(FX_SIZE_QUANTUM, Math.ceil((needW * scale) / FX_SIZE_QUANTUM) * FX_SIZE_QUANTUM),
+    );
+    const ph = Math.min(
+      FX_MAX_DIM,
+      Math.max(FX_SIZE_QUANTUM, Math.ceil((needH * scale) / FX_SIZE_QUANTUM) * FX_SIZE_QUANTUM),
+    );
+    const worldW = pw / scale;
+    const worldH = ph / scale;
+    const key = this.symbolFxKey(l, passes, rx, ry, pw, ph, scale);
+
+    let stamp = this.symbolFxCache.get(key);
+    if (stamp) {
+      this.symbolFxCache.delete(key);
+      this.symbolFxCache.set(key, stamp);
+    } else {
+      const borrowed = this.borrowFxScratch(pw, ph);
+      if (!borrowed) {
+        if (l.instance) this.drawInstance(ctx, l.instance, m, l.playback, depth + 1, alpha, null, outline);
+        else this.drawContent(ctx, l.json, m, l.playback, depth + 1, alpha, null, outline);
+        return;
+      }
+      try {
+        const localView: Affine = [scale, 0, 0, scale, -rx * scale, -ry * scale];
+        if (l.instance) {
+          this.drawInstance(borrowed.ctx, l.instance, localView, l.playback, depth + 1, 1, null, outline);
+        } else {
+          this.drawContent(borrowed.ctx, l.json, localView, l.playback, depth + 1, 1, null, outline);
+        }
+        borrowed.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        const processed = this.fxProcessor.apply(borrowed.canvas, passes, {
+          time: this.timelineTime,
+          frame: this.timelineFrame,
+          view: localView,
+          stageWidth: stage.width,
+          stageHeight: stage.height,
+        });
+        const src = processed ?? borrowed.canvas;
+        const canvas = document.createElement("canvas");
+        const sctx = canvas.getContext("2d");
+        if (!sctx) {
+          const prev = ctx.globalAlpha;
+          ctx.globalAlpha = alpha;
+          ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+          ctx.drawImage(src, 0, 0, pw, ph, rx, ry, worldW, worldH);
+          ctx.globalAlpha = prev;
+          return;
+        }
+        canvas.width = pw;
+        canvas.height = ph;
+        sctx.drawImage(src, 0, 0, pw, ph, 0, 0, pw, ph);
+        if (this.symbolFxCache.size >= 8) {
+          const oldest = this.symbolFxCache.keys().next().value;
+          if (oldest !== undefined) this.symbolFxCache.delete(oldest);
+        }
+        stamp = { canvas, ctx: sctx, rx, ry, worldW, worldH, pw, ph };
+        this.symbolFxCache.set(key, stamp);
+      } finally {
+        this.releaseFxScratch();
+      }
+    }
+    if (!stamp) return;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = alpha;
+    ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+    ctx.drawImage(stamp.canvas, 0, 0, stamp.pw, stamp.ph, stamp.rx, stamp.ry, stamp.worldW, stamp.worldH);
+    ctx.globalAlpha = prev;
+  }
+
   /** Draw a content string under a world→device matrix. */
-  drawContent(ctx: CanvasRenderingContext2D, json: string, m: Affine, elapsed: SymbolPlayback | number, depth: number, alpha: number, tint: string | null = null): void {
+  drawContent(
+    ctx: CanvasRenderingContext2D,
+    json: string,
+    m: Affine,
+    elapsed: SymbolPlayback | number,
+    depth: number,
+    alpha: number,
+    tint: string | null = null,
+    outline: readonly OutlineStyle[] | null = null,
+  ): void {
     const { layer, content } = contentCache.get(json);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
     const zoom = Math.hypot(m[0], m[1]) || 1;
+    if (outline && outline.length > 0 && !tint) {
+      let rings: Ring[] = layer && !layer.isEmpty() ? silhouetteRings(layer) : [];
+      for (const inst of content.instances) {
+        rings = uniteRings(rings, movedRings(this.instanceLocalRings(inst, elapsed, depth), inst.matrix));
+      }
+      const prev = ctx.globalAlpha;
+      ctx.globalAlpha = alpha;
+      this.paintOutline(ctx, rings, outline);
+      ctx.globalAlpha = prev;
+    }
     if (layer) this.drawArt(ctx, layer, zoom, alpha, tint);
     for (const inst of content.instances) this.drawInstance(ctx, inst, m, elapsed, depth, alpha, tint);
   }
@@ -2099,8 +2682,12 @@ export class StageRenderer {
   // ------------------------------------------------------------
 
   /** Dashed outline of the floating selection on the chrome canvas (screen space). */
-  strokeSelectionOutline(ctx: CanvasRenderingContext2D, accent: string | null = null): void {
-    this.strokePartsOutline(ctx, this.shownSelection(), accent);
+  strokeSelectionOutline(
+    ctx: CanvasRenderingContext2D,
+    accent: string | null = null,
+    tileOffset: Px = { x: 0, y: 0 },
+  ): void {
+    this.strokePartsOutline(ctx, this.shownSelection(), accent, tileOffset);
   }
 
   /** Dashed outline for arbitrary floating parts (world art + instances under `xf`). */
@@ -2108,8 +2695,9 @@ export class StageRenderer {
     ctx: CanvasRenderingContext2D,
     parts: ReadonlyArray<Pick<SelectionPart, "base" | "instances" | "xf">>,
     accent: string | null = null,
+    tileOffset: Px = { x: 0, y: 0 },
   ): void {
-    const cam = this.cameraMatrix();
+    const cam = mulAffine(this.cameraMatrix(), translation(tileOffset.x, tileOffset.y));
     const passes = accent
       ? [
           { style: accent, width: 10, alpha: 0.22, dash: [] as number[] },
@@ -2160,16 +2748,17 @@ export class StageRenderer {
   drawSelection(
     ctx: CanvasRenderingContext2D,
     rotating?: { cursor: Px; pivot: Px } | null,
+    tileOffset: Px = { x: 0, y: 0 },
   ): SelectionHandle[] {
     if (this.shownSelection().length === 0) return [];
-    this.strokeSelectionOutline(ctx);
-    const sb = this.selectionScreenBounds();
+    this.strokeSelectionOutline(ctx, null, tileOffset);
+    const sb = this.selectionScreenBounds(tileOffset);
     if (!sb) return [];
     const single = this.singleSelectedInstance();
     let pivotScreen: Px | null = null;
     if (single) {
       const w = applyAffine(mulAffine(single.part.xf, single.instance.matrix), single.instance.pivot);
-      pivotScreen = this.worldToScreen(w.x, w.y);
+      pivotScreen = this.worldToScreen(w.x + tileOffset.x, w.y + tileOffset.y);
     }
     return drawTransformChrome(sb, ctx, rotating, pivotScreen);
   }

@@ -15,6 +15,8 @@ export class StageLayer {
   private unsubStage?: () => void;
   /** Edit-in-place: draw the artboard in the edited symbol's local space. */
   private localTransform: [number, number, number, number, number, number] | null = null;
+  /** Isolated symbol edit and tiled mode hide the stage rectangle. */
+  private visible = true;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -42,6 +44,13 @@ export class StageLayer {
     this.redraw();
   }
 
+  /** When false the canvas stays clear (workspace background shows through). */
+  setVisible(visible: boolean) {
+    if (this.visible === visible) return;
+    this.visible = visible;
+    this.redraw();
+  }
+
   updateConfig(config: CanvasConfig) {
     this.config = config;
     this.syncResolution();
@@ -60,7 +69,7 @@ export class StageLayer {
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
 
     const dpr = window.devicePixelRatio || 1;
-    if (!this.camera) {
+    if (!this.visible || !this.camera) {
       this.ctx.restore();
       return;
     }

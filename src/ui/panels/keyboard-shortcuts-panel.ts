@@ -141,19 +141,6 @@ export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
     .mod-label {
       color: var(--flipcel-text-secondary, #333333);
     }
-
-    .mod-options {
-      display: flex;
-      flex-direction: row;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-
-    .footer-row {
-      display: flex;
-      flex-direction: row;
-      gap: 8px;
-    }
   `;
 
   connectedCallback() {
@@ -331,7 +318,7 @@ export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
     return html`
       <div class="mod-row">
         <span class="mod-label">${label}</span>
-        <div class="mod-options">
+        <div class="btn-group" style="--btn-min-width: 52px; --btn-gap: 4px;">
           ${MODIFIER_OPTIONS.map(
             (mod) => html`
               <blocky-button
@@ -395,7 +382,7 @@ export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
         </flipcel-panel-section>
 
         <flipcel-panel-section title="Reset" data-interactive>
-          <div class="footer-row">
+          <div class="btn-group">
             <blocky-button flat @click=${() => this.onResetAll()}
               >All shortcuts</blocky-button
             >

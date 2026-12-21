@@ -1,6 +1,7 @@
 /**
  * Document-facing UI state: stage artboard, symmetry, layers.
  */
+import type { TileRect } from "../geometry/tiling";
 import { Store } from "./store";
 
 export interface StageSettings {
@@ -214,6 +215,27 @@ export interface EditContextState {
 }
 
 export const editContextStore = new Store<EditContextState>({ path: [], inPlace: false });
+
+/** Tiled repeat of the symbol being edited. Off outside symbol edit. */
+export interface TileModeState {
+  enabled: boolean;
+  rect: TileRect;
+  /** True while the rect still tracks content bounds. */
+  auto: boolean;
+}
+
+export const tileModeStore = new Store<TileModeState>({
+  enabled: false,
+  rect: { x: -128, y: -128, width: 256, height: 256 },
+  auto: true,
+});
+
+/** Canonical tile while editing a symbol with tiled mode on; otherwise null. */
+export function getActiveTileRect(): TileRect | null {
+  if (editContextStore.get().path.length === 0) return null;
+  const tile = tileModeStore.get();
+  return tile.enabled ? tile.rect : null;
+}
 
 /** Bumped whenever any layer FX or document custom shader changes (incl. undo/redo/load). */
 export const fxRevisionStore = new Store<number>(0);

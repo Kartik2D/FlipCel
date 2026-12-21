@@ -161,7 +161,7 @@ export const THEMES: Record<ThemeMode, ThemeInfo> = {
     label: "Slab",
     colorScheme: "dark",
     preview: {
-      app: "#121212",
+      app: "#000000",
       panel: "#383838",
       border: "#8a8a8a",
       accent: "#5a74d8",
@@ -172,7 +172,7 @@ export const THEMES: Record<ThemeMode, ThemeInfo> = {
     label: "Light Slab",
     colorScheme: "light",
     preview: {
-      app: "#9a9a9a",
+      app: "#8a8a8a",
       panel: "#e6e6e6",
       border: "#484848",
       accent: "#4d73d7",

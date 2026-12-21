@@ -4,6 +4,7 @@
 import "./primitives/scrollbar";
 import "./primitives/scroll-strip";
 import "./primitives/block-button";
+import "./primitives/masonry";
 import "./primitives/panel-section";
 import "./primitives/disclosure";
 import "./color-picker/generic-picker";
@@ -31,14 +32,16 @@ import "./panels/symbol-instance-popup";
 import "./panels/godot-export-popup";
 import "./panels/svg-export-popup";
 import "./panels/image-import-popup";
-import "./panels/generate-image-popup";
 import "./panels/svg-import-popup";
+import "./panels/blender-import-popup";
+import "./panels/glb-import-popup";
 import "./panels/help-popup";
 
 export { Block } from "./primitives/block";
 export { BlockyButton } from "./primitives/block-button";
 export { FlipCelScrollbar } from "./primitives/scrollbar";
 export { FlipCelScrollStrip } from "./primitives/scroll-strip";
+export { FlipCelMasonry } from "./primitives/masonry";
 export { FlipCelPanelSection } from "./primitives/panel-section";
 export { FlipCelDisclosure } from "./primitives/disclosure";
 export { FloatingPanel } from "./primitives/floating-panel";
@@ -69,14 +72,16 @@ export { FlipCelSymbolInstancePopup } from "./panels/symbol-instance-popup";
 export { FlipCelGodotExportPopup } from "./panels/godot-export-popup";
 export { FlipCelSvgExportPopup } from "./panels/svg-export-popup";
 export { FlipCelImageImportPopup } from "./panels/image-import-popup";
-export { FlipCelGenerateImagePopup } from "./panels/generate-image-popup";
 export { FlipCelSvgImportPopup } from "./panels/svg-import-popup";
+export { FlipCelBlenderImportPopup } from "./panels/blender-import-popup";
+export { FlipCelGlbImportPopup } from "./panels/glb-import-popup";
 
 declare global {
   interface HTMLElementTagNameMap {
     "blocky-button": import("./primitives/block-button").BlockyButton;
     "generic-color-picker": import("./color-picker/generic-picker").GenericColorPicker;
     "flipcel-scroll-strip": import("./primitives/scroll-strip").FlipCelScrollStrip;
+    "flipcel-masonry": import("./primitives/masonry").FlipCelMasonry;
     "flipcel-panel-section": import("./primitives/panel-section").FlipCelPanelSection;
     "flipcel-disclosure": import("./primitives/disclosure").FlipCelDisclosure;
     "flipcel-color-panel": import("./color-picker/features").FlipCelColorPanel;
@@ -106,7 +111,8 @@ declare global {
     "flipcel-godot-export-popup": import("./panels/godot-export-popup").FlipCelGodotExportPopup;
     "flipcel-svg-export-popup": import("./panels/svg-export-popup").FlipCelSvgExportPopup;
     "flipcel-image-import-popup": import("./panels/image-import-popup").FlipCelImageImportPopup;
-    "flipcel-generate-image-popup": import("./panels/generate-image-popup").FlipCelGenerateImagePopup;
     "flipcel-svg-import-popup": import("./panels/svg-import-popup").FlipCelSvgImportPopup;
+    "flipcel-blender-import-popup": import("./panels/blender-import-popup").FlipCelBlenderImportPopup;
+    "flipcel-glb-import-popup": import("./panels/glb-import-popup").FlipCelGlbImportPopup;
   }
 }

@@ -59,6 +59,8 @@ import {
 import { pointInPolygon } from "./geometry";
 import { rekeyPicks, simplifyChains, smoothChains, vertexKey as key } from "./refit";
 import { ringsToPath2D, type KernelEdge, type Px, type Region, type Ring, type Seg, type VectorLayer } from "../../vector/kernel";
+import { tileIndexAt, wrapPointToTile, wrapVectorLayerInPlace } from "../../geometry/tiling";
+import { getActiveTileRect } from "../../state/index";
 
 type PathEditKind = "simplify";
 
@@ -141,6 +143,8 @@ export class DirectSelectController {
   private shown = new Set<string>();
   private shownVersion = 0;
   private layerId: string | null = null;
+  /** Repeat tile the vertex chrome is drawn on. */
+  private tileOffset: Px = { x: 0, y: 0 };
 
   private isDragging = false;
   private dragStartWorld: Point | null = null;
@@ -227,7 +231,7 @@ export class DirectSelectController {
   getSinglePickedAnchorViewport(): Point | null {
     if (this.picked.size !== 1) return null;
     const p = this.picked.values().next().value as Px;
-    return this.camera.worldToScreen(p.x, p.y);
+    return this.project(p);
   }
 
   getSinglePickedAnchorScreenBounds(): { x: number; y: number; width: number; height: number } | null {
@@ -239,7 +243,7 @@ export class DirectSelectController {
   private pickedScreenBounds(): { x: number; y: number; width: number; height: number } | null {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const p of this.picked.values()) {
-      const s = this.camera.worldToScreen(p.x, p.y);
+      const s = this.project(p);
       minX = Math.min(minX, s.x); minY = Math.min(minY, s.y);
       maxX = Math.max(maxX, s.x); maxY = Math.max(maxY, s.y);
     }
@@ -259,6 +263,7 @@ export class DirectSelectController {
     this.picked.clear();
     this.hideShapes();
     this.layerId = null;
+    this.tileOffset = { x: 0, y: 0 };
     this.edgeDrag = null;
     this.vertexDrag = null;
     this.pathEditDragSession = null;
@@ -349,9 +354,30 @@ export class DirectSelectController {
     return out;
   }
 
+  /** World translation of the tile under `world`, or zero when tiling is off. */
+  private shiftFor(world: Px): Px {
+    const tile = getActiveTileRect();
+    if (!tile) return { x: 0, y: 0 };
+    const { kx, ky } = tileIndexAt(world, tile);
+    return { x: kx * tile.width, y: ky * tile.height };
+  }
+
+  private toCanonical(world: Px): { pt: Px; offset: Px } {
+    const offset = this.shiftFor(world);
+    return { pt: { x: world.x - offset.x, y: world.y - offset.y }, offset };
+  }
+
+  private project(p: Px): Px {
+    return this.camera.worldToScreen(p.x + this.tileOffset.x, p.y + this.tileOffset.y);
+  }
+
   handleStart(point: Point): void {
     const vp = pixelToViewport(point, this.config);
-    const world = this.camera.screenToWorld(vp.x, vp.y);
+    const raw = this.camera.screenToWorld(vp.x, vp.y);
+    const canon = this.toCanonical(raw);
+    const world = canon.pt;
+    const prevOffset = this.tileOffset;
+    this.tileOffset = canon.offset;
     const art = this.art();
     const add = isAddToSelectionModifierHeld(modifiersStore.get());
     this.lastSelectionViewport = vp;
@@ -420,6 +446,7 @@ export class DirectSelectController {
       }
 
     // Empty space or an unrevealed shape: marquee (a tap resolves in handleEnd).
+    this.tileOffset = prevOffset;
     this.marquee.start(vp);
     if (this.selectionShape === "lasso") {
       this.syncLassoQuickShapePrefs();
@@ -517,7 +544,8 @@ export class DirectSelectController {
 
     const art = this.art();
     if (!art) return;
-    const world = this.camera.screenToWorld(vp.x, vp.y);
+    const raw = this.camera.screenToWorld(vp.x, vp.y);
+    const world = { x: raw.x - this.tileOffset.x, y: raw.y - this.tileOffset.y };
 
     if (this.edgeDrag) {
       // Preview only; the kernel edge is bent on release. Dragging the handle
@@ -611,8 +639,10 @@ export class DirectSelectController {
       const art = this.art();
       if (!active) {
         if (art) {
-          const world = this.camera.screenToWorld(cur.x, cur.y);
-          const region = this.regionAt(art, world);
+          const raw = this.camera.screenToWorld(cur.x, cur.y);
+          const canon = this.toCanonical(raw);
+          this.tileOffset = canon.offset;
+          const region = this.regionAt(art, canon.pt);
           this.showRegions(region ? [region] : [], add);
         }
       } else if (art) {
@@ -622,8 +652,17 @@ export class DirectSelectController {
             ? lasso.map(toWorld)
             : [toWorld(start), toWorld({ x: cur.x, y: start.y }), toWorld(cur), toWorld({ x: start.x, y: cur.y })];
         if (poly.length >= 3) {
+          let sx = 0;
+          let sy = 0;
+          for (const p of poly) {
+            sx += p.x;
+            sy += p.y;
+          }
+          const shift = this.shiftFor({ x: sx / poly.length, y: sy / poly.length });
+          this.tileOffset = shift;
+          const polyCanon = poly.map((p) => ({ x: p.x - shift.x, y: p.y - shift.y }));
           for (const v of art.vertices()) {
-            if (pointInPolygon(v, poly)) this.picked.set(key(v), v);
+            if (pointInPolygon(v, polyCanon)) this.picked.set(key(v), v);
           }
         }
         if (this.picked.size > 0) {
@@ -644,6 +683,26 @@ export class DirectSelectController {
     if (this.isDragging) {
       const art = this.art();
       if (this.didMove && art && this.applyDrag(art)) {
+        const tile = getActiveTileRect();
+        if (tile) {
+          const before = [...this.picked.values()];
+          wrapVectorLayerInPlace(art, tile);
+          const next = new Map<string, Px>();
+          for (const p of before) {
+            const wrapped = wrapPointToTile(p, tile);
+            const hit = art.nearestVertex(wrapped.wrapped, 2);
+            if (hit) next.set(key(hit), hit);
+          }
+          const first = before[0];
+          if (first) {
+            const folded = wrapPointToTile(first, tile);
+            this.tileOffset = {
+              x: this.tileOffset.x + folded.kx * tile.width,
+              y: this.tileOffset.y + folded.ky * tile.height,
+            };
+          }
+          this.picked = next;
+        }
         this.prunePicks();
         if (this.layerId) this.renderer.markLayerDirty(this.layerId);
         this.renderer.requestRender();
@@ -817,9 +876,9 @@ export class DirectSelectController {
       }
       for (const e of handles) {
         if (!e.ctrl) continue;
-        const c = this.camera.worldToScreen(e.ctrl.x, e.ctrl.y);
-        const a = this.camera.worldToScreen(e.a.x, e.a.y);
-        const b = this.camera.worldToScreen(e.b.x, e.b.y);
+        const c = this.project(e.ctrl);
+        const a = this.project(e.a);
+        const b = this.project(e.b);
         for (const pass of [{ style: controlStroke, width: 3 }, { style: controlFill, width: 1.5 }]) {
           ctx.strokeStyle = pass.style;
           ctx.lineWidth = pass.width;
@@ -846,7 +905,7 @@ export class DirectSelectController {
       for (let i = 0; i < geo.vertices.length; i++) {
         if (!this.shown.has(geo.keys[i])) continue;
         const v = shift(geo.vertices[i]);
-        const s = this.camera.worldToScreen(v.x, v.y);
+        const s = this.project(v);
         const into = geo.pickedMask[i] ? pickedPath : freePath;
         into.rect(s.x - ANCHOR_SIZE / 2, s.y - ANCHOR_SIZE / 2, ANCHOR_SIZE, ANCHOR_SIZE);
       }
@@ -948,11 +1007,11 @@ export class DirectSelectController {
     for (const e0 of geo.edges) {
       if (!this.shown.has(key(e0.a)) || !this.shown.has(key(e0.b))) continue;
       const edge = this.pendingEdge(e0);
-      const a = this.camera.worldToScreen(edge.a.x, edge.a.y);
-      const b = this.camera.worldToScreen(edge.b.x, edge.b.y);
+      const a = this.project(edge.a);
+      const b = this.project(edge.b);
       path.moveTo(a.x, a.y);
       if (edge.ctrl) {
-        const cp = this.camera.worldToScreen(edge.ctrl.x, edge.ctrl.y);
+        const cp = this.project(edge.ctrl);
         path.quadraticCurveTo(cp.x, cp.y, b.x, b.y);
       } else {
         path.lineTo(b.x, b.y);

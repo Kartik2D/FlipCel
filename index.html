@@ -95,8 +95,8 @@
             /* Slab (default): dark flat chrome. */
             :root,
             html[data-theme="slab"] {
-                --flipcel-app-bg: #121212;
-                --flipcel-canvas-bg: #1a1a1a;
+                --flipcel-app-bg: #000000;
+                --flipcel-canvas-bg: #000000;
                 --flipcel-panel-surface: #383838;
                 --flipcel-panel-depth: #070707;
                 --flipcel-panel-inset-bg: #2a2a2a;
@@ -161,8 +161,8 @@
 
             /* Light Slab: light flat chrome. */
             html[data-theme="light-slab"] {
-                --flipcel-app-bg: #9a9a9a;
-                --flipcel-canvas-bg: #cfcfcf;
+                --flipcel-app-bg: #8a8a8a;
+                --flipcel-canvas-bg: #b0b0b0;
                 --flipcel-panel-surface: #e6e6e6;
                 --flipcel-panel-depth: #a3a3a3;
                 --flipcel-panel-inset-bg: #d4d4d4;
@@ -679,8 +679,9 @@
         <flipcel-godot-export-popup id="godot-export-popup" style="display: none;"></flipcel-godot-export-popup>
         <flipcel-svg-export-popup id="svg-export-popup" style="display: none;"></flipcel-svg-export-popup>
         <flipcel-image-import-popup id="image-import-popup" draggable resizable style="display: none;"></flipcel-image-import-popup>
-        <flipcel-generate-image-popup id="generate-image-popup" style="display: none;"></flipcel-generate-image-popup>
         <flipcel-svg-import-popup id="svg-import-popup" style="display: none;"></flipcel-svg-import-popup>
+        <flipcel-blender-import-popup id="blender-import-popup" style="display: none;"></flipcel-blender-import-popup>
+        <flipcel-glb-import-popup id="glb-import-popup" style="display: none;"></flipcel-glb-import-popup>
         <flipcel-startup-panel id="startup-panel" draggable style="display: none;"></flipcel-startup-panel>
 
         <script type="module" src="/src/main.ts"></script>

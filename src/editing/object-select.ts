@@ -26,7 +26,9 @@ import {
   quickShapeShapesEnabledStore,
   quickShapeHoldMsStore,
   modifiersStore,
+  getActiveTileRect,
 } from "../state/index";
+import { tileIndexAt } from "../geometry/tiling";
 import { pixelToViewport } from "../geometry/coords";
 import { LassoQuickShapeSession } from "../geometry/quick-shape";
 import { MarqueeTracker } from "./marquee";
@@ -111,6 +113,8 @@ export class SelectionController {
   private transformGizmo: TransformGizmoController;
   private pivotDragging = false;
   private lastViewportPoint: Point | null = null;
+  /** Repeat tile the selection chrome is drawn on (world translation). */
+  private tileOffset: Px = { x: 0, y: 0 };
 
   constructor(renderer: StageRenderer, camera: Camera, chromeLayer: ChromeLayer) {
     this.renderer = renderer;
@@ -118,13 +122,23 @@ export class SelectionController {
     this.chromeLayer = chromeLayer;
     this.chromeCtx = chromeLayer.getContext();
     this.transformGizmo = new TransformGizmoController({
-      getScreenBounds: () => this.renderer.selectionScreenBounds(),
-      getRotatePivotWorld: () => this.renderer.selectionPivotWorld(),
+      getScreenBounds: () => this.renderer.selectionScreenBounds(this.tileOffset),
+      getRotatePivotWorld: () => this.renderer.selectionPivotWorld(this.tileOffset),
       applyScale: (incSX, incSY, worldAnchor) => {
-        this.renderer.transformSelection(this.viewScale(incSX, incSY, worldAnchor));
+        this.renderer.transformSelection(
+          this.viewScale(incSX, incSY, {
+            x: worldAnchor.x - this.tileOffset.x,
+            y: worldAnchor.y - this.tileOffset.y,
+          }),
+        );
       },
       applyRotate: (degrees, worldPivot) => {
-        this.renderer.transformSelection(rotateAbout(degrees, worldPivot));
+        this.renderer.transformSelection(
+          rotateAbout(degrees, {
+            x: worldPivot.x - this.tileOffset.x,
+            y: worldPivot.y - this.tileOffset.y,
+          }),
+        );
       },
     });
     this.config = configStore.get();
@@ -258,6 +272,7 @@ export class SelectionController {
 
   clearSelection(): void {
     this.placeSelection();
+    this.tileOffset = { x: 0, y: 0 };
     this.resetGesture();
     this.drawUI();
   }
@@ -267,6 +282,7 @@ export class SelectionController {
     if (!this.hasSelection()) return false;
     this.renderer.deleteSelection();
     this.didMove = false;
+    this.tileOffset = { x: 0, y: 0 };
     this.resetGesture();
     publishSelection(this.renderer);
     this.drawUI();
@@ -278,6 +294,7 @@ export class SelectionController {
     // Content already reloaded by the document: drop floating state.
     if (this.hasSelection()) this.renderer.placeSelection();
     this.didMove = false;
+    this.tileOffset = { x: 0, y: 0 };
     this.resetGesture();
     this.lastShapeClick = null;
     publishSelection(this.renderer);
@@ -343,6 +360,7 @@ export class SelectionController {
 
     // Already-selected shape: click-drag moves the selection.
     if (this.hasSelection() && this.renderer.selectionContains(world)) {
+      this.tileOffset = this.tileShiftAt(world);
       const single = this.renderer.singleSelectedInstance();
       if (single && this.onEnterInstance) {
         const now = performance.now();
@@ -403,7 +421,10 @@ export class SelectionController {
       const snapped = snapScreenPoint(viewportPoint, this.camera, this.renderer, undefined, [], false);
       this.snapGuides = snapped.guides;
       const world = this.camera.screenToWorld(snapped.screen.x, snapped.screen.y);
-      this.renderer.setInstancePivotWorld(world);
+      this.renderer.setInstancePivotWorld({
+        x: world.x - this.tileOffset.x,
+        y: world.y - this.tileOffset.y,
+      });
       this.noteLiveEditStarted();
     } else if (this.transformGizmo.isTransforming()) {
       let vp = viewportPoint;
@@ -443,6 +464,14 @@ export class SelectionController {
           this.didMove = false;
         }
         const toWorld = (p: Point) => this.camera.screenToWorld(p.x, p.y);
+        const anchor =
+          this.selectionShape === "lasso" && lassoPoints.length > 0
+            ? lassoPoints[Math.floor(lassoPoints.length / 2)]!
+            : {
+                x: (marqueeStartPoint.x + marqueeCurrentPoint.x) / 2,
+                y: (marqueeStartPoint.y + marqueeCurrentPoint.y) / 2,
+              };
+        this.tileOffset = this.tileShiftAt(toWorld(anchor));
         if (this.selectionShape === "lasso") {
           const poly = lassoPoints.map(toWorld);
           if (poly.length >= 3) this.renderer.liftInPolygon(poly, this.layerScope);
@@ -466,6 +495,7 @@ export class SelectionController {
         this.clearTransformState();
         const probe = this.renderer.hitTest(world, this.layerScope);
         if (probe) {
+          this.tileOffset = this.tileShiftAt(world);
           if (!add) this.placeSelection();
           else if (this.didMove) {
             this.onSnapshot?.();
@@ -535,7 +565,7 @@ export class SelectionController {
         if (ui) ui.style.cursor = "none";
       } else {
         const rotating = this.transformGizmo.getRotationOverlay(this.camera, this.lastViewportPoint);
-        this.handles = this.renderer.drawSelection(this.chromeCtx, rotating);
+        this.handles = this.renderer.drawSelection(this.chromeCtx, rotating, this.tileOffset);
       }
     } else {
       this.handles = [];
@@ -556,6 +586,14 @@ export class SelectionController {
   // ------------------------------------------------------------
   // Private
   // ------------------------------------------------------------
+
+  /** World translation of the tile under `world`, or zero when tiling is off. */
+  private tileShiftAt(world: Px): Px {
+    const tile = getActiveTileRect();
+    if (!tile) return { x: 0, y: 0 };
+    const { kx, ky } = tileIndexAt(world, tile);
+    return { x: kx * tile.width, y: ky * tile.height };
+  }
 
   private hitTestHandle(viewportPoint: Point): SelectionHandleId | null {
     const hitRadiusSq = 12 * 12;

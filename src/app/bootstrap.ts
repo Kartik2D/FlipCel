@@ -27,7 +27,7 @@ import { FeedbackLayer } from "../render/feedback-layer";
 import { StageLayer } from "../render/stage-layer";
 import { ChromeLayer } from "../render/chrome-layer";
 import { scheduler, Surface } from "../render/frame-scheduler";
-import { Camera } from "../render/camera";
+import { Camera, type CameraState } from "../render/camera";
 import { SelectionController } from "../editing/object-select";
 import { DirectSelectController } from "../editing/direct-select";
 import { CreatePointsController } from "../editing/create-points";
@@ -54,6 +54,7 @@ import type { CanvasConfig, Point, Modifiers } from "../geometry/types";
 import { cycleDockMode, type ToolId, type AllToolSettings } from "../tools/registry";
 
 import { pixelToViewport } from "../geometry/coords";
+import { computeAutoTileRect, resizeTileRect } from "../geometry/tiling";
 import {
   getAvailableContextualActions,
   runContextualAction,
@@ -93,8 +94,9 @@ import type {
   FlipCelGodotExportPopup,
   FlipCelSvgExportPopup,
   FlipCelImageImportPopup,
-  FlipCelGenerateImagePopup,
   FlipCelSvgImportPopup,
+  FlipCelBlenderImportPopup,
+  FlipCelGlbImportPopup,
 } from "../ui/register";
 import "../ui/register"; // Register Lit components
 import {
@@ -114,6 +116,7 @@ import {
   themeModeStore,
   stageStore,
   stageSelectedStore,
+  tileModeStore,
   documentColorsStore,
   STAGE_LAYER_ID,
   THEMES,
@@ -149,8 +152,20 @@ import {
   pickSvgFile,
 } from "../import/svg-import";
 import type { ImageImportDetail } from "../ui/panels/image-import-popup";
-import type { GenerateImageReadyDetail } from "../ui/panels/generate-image-popup";
 import type { SvgImportDetail } from "../ui/panels/svg-import-popup";
+import {
+  buildProjectionFrames,
+  deriveLayerNameFromFile,
+  parseProjectionFile,
+} from "../import/blender-projection-import";
+import type { BlenderImportDetail } from "../ui/panels/blender-import-popup";
+import {
+  buildGlbFrames,
+  deriveLayerNameFromGlbFile,
+  isGlbFile,
+  pickGlbFile,
+} from "../import/glb-import";
+import type { GlbImportDetail } from "../ui/panels/glb-import-popup";
 import { documentNameStore } from "../state/document-ui";
 import { assetCache, isAudioFile, putAsset } from "../document/assets";
 import { AudioPlayback } from "../audio/audio-playback";
@@ -226,8 +241,9 @@ class App {
   private godotExportPopup: FlipCelGodotExportPopup;
   private svgExportPopup: FlipCelSvgExportPopup;
   private imageImportPopup: FlipCelImageImportPopup;
-  private generateImagePopup: FlipCelGenerateImagePopup;
   private svgImportPopup: FlipCelSvgImportPopup;
+  private blenderImportPopup: FlipCelBlenderImportPopup;
+  private glbImportPopup: FlipCelGlbImportPopup;
   private camera: Camera;
   private toolSession!: ToolSession;
   private timelineSession!: TimelineSession;
@@ -240,6 +256,10 @@ class App {
   private selectionGestureActive = false;
   /** Camera compensation currently applied for edit-in-place (see onEditContextChanged). */
   private contextOriginOffset = { x: 0, y: 0 };
+  /** Edit-context depth after the last enter/exit, for camera save/restore. */
+  private prevContextDepth = 0;
+  /** Camera pose saved when entering an isolated symbol edit, keyed by parent depth. */
+  private savedContextCameras = new Map<number, CameraState>();
   private duplicateDragSession:
     | {
         lastWorldDelta: { x: number; y: number };
@@ -548,19 +568,23 @@ class App {
     this.imageImportPopup.addEventListener("image-import", (e: Event) => {
       void this.onImportImage((e as CustomEvent<ImageImportDetail>).detail);
     });
-    this.generateImagePopup = document.getElementById(
-      "generate-image-popup",
-    ) as FlipCelGenerateImagePopup;
-    this.generateImagePopup.addEventListener("generate-image-ready", (e: Event) => {
-      void this.onGenerateImageReady(
-        (e as CustomEvent<GenerateImageReadyDetail>).detail,
-      );
-    });
     this.svgImportPopup = document.getElementById(
       "svg-import-popup",
     ) as FlipCelSvgImportPopup;
     this.svgImportPopup.addEventListener("svg-import", (e: Event) => {
       void this.onImportSvg((e as CustomEvent<SvgImportDetail>).detail);
+    });
+    this.blenderImportPopup = document.getElementById(
+      "blender-import-popup",
+    ) as FlipCelBlenderImportPopup;
+    this.blenderImportPopup.addEventListener("blender-import", (e: Event) => {
+      void this.onImportBlender((e as CustomEvent<BlenderImportDetail>).detail);
+    });
+    this.glbImportPopup = document.getElementById(
+      "glb-import-popup",
+    ) as FlipCelGlbImportPopup;
+    this.glbImportPopup.addEventListener("glb-import", (e: Event) => {
+      void this.onImportGlb((e as CustomEvent<GlbImportDetail>).detail);
     });
     this.setupFileDrop();
     this.timelineSession = new TimelineSession({
@@ -657,6 +681,8 @@ class App {
       this.feedbackLayer.setSymmetryPrefs(prefs);
     });
 
+    tileModeStore.subscribe(() => this.syncSymbolEditVisuals());
+
     timelineStore.subscribeImmediate((timeline) => {
       this.feedbackLayer.setPlaybackActive(timeline.playing);
     });
@@ -703,6 +729,7 @@ class App {
       renderer: this.renderer,
       pixelCanvasManager: this.pixelCanvasManager,
       feedbackLayer: this.feedbackLayer,
+      chromeLayer: this.chromeLayer,
       tracer: this.tracer,
       historyManager: this.historyManager,
       setSelectionGestureActive: (active) => {
@@ -811,11 +838,11 @@ class App {
       onImportImageOpen: (anchor) => {
         void this.onImportImageOpen(anchor);
       },
-      onGenerateImageOpen: (anchor) => {
-        void this.generateImagePopup.open(anchor);
-      },
       onImportSvgOpen: (anchor) => {
         void this.onImportSvgOpen(anchor);
+      },
+      onImportGlbOpen: (anchor) => {
+        void this.onImportGlbOpen(anchor);
       },
       onDocSave: () => this.onDocSave(),
       onDocOpen: () => this.onDocOpen(),
@@ -885,6 +912,9 @@ class App {
       onSymbolDuplicate: (id) => this.onSymbolDuplicate(id),
       onSymbolDelete: (id) => this.onSymbolDelete(id),
       onExitSymbolTo: (depth) => void this.exitSymbol(depth),
+      onTileModeToggle: () => this.onTileModeToggle(),
+      onTileModeSize: (width, height) => this.onTileModeSize(width, height),
+      onTileModeAuto: () => this.onTileModeAuto(),
       onFunctionInvoke: (id) => this.onFunctionInvoke(id),
       onFunctionDragStart: (id) => this.onFunctionDragStart(id),
       onFunctionDragMove: (id, dx, dy) => this.onFunctionDragMove(id, dx, dy),
@@ -1126,6 +1156,9 @@ class App {
       case "select":
         if (this.selectionController.hasTransientUI()) this.selectionController.paintUI();
         return;
+      case "offset":
+        this.toolSession?.paintOffsetChrome();
+        return;
       case "magic-move":
         if (this.magicMoveController.hasTransientUI()) this.magicMoveController.paintUI();
         return;
@@ -1232,10 +1265,23 @@ class App {
    * @param immediate — snap present pose; false when easing should run (dock zoom chip).
    */
   private fitStageInView(immediate: boolean): void {
+    const insets = getStageFitViewportInsets(this.config.viewportWidth, this.config.viewportHeight);
+    // The first fit runs from the constructor, before the document exists.
+    const editing = this.documentManager?.isEditingSymbol() ?? false;
+    const tile = tileModeStore.get();
+    if (editing && tile.enabled) {
+      this.camera.fitToBounds(tile.rect, { padding: 0.5, viewportInsets: insets, immediate });
+      this.cameraChanged();
+      return;
+    }
+    if (editing && this.isIsolatedSymbolEdit()) {
+      this.centerCameraOnOrigin(immediate);
+      this.cameraChanged();
+      return;
+    }
     const stage = stageStore.get();
     const w = Math.max(1, stage.width);
     const h = Math.max(1, stage.height);
-    const insets = getStageFitViewportInsets(this.config.viewportWidth, this.config.viewportHeight);
     this.camera.fitToBounds(
       { x: 0, y: 0, width: w, height: h },
       { padding: 0.06, viewportInsets: insets, immediate },
@@ -1321,6 +1367,7 @@ class App {
       stageSelectedStore.set(false);
       this.selectionController.clearSelection();
     }
+    if (tool !== "offset" && toolStore.get() === "offset") this.toolSession?.onToolCancel("offset");
     if (tool !== "direct-select") {
       this.directSelectController.clearSelection();
       this.functionsPanel.close("hidden");
@@ -2149,28 +2196,131 @@ class App {
    * symbol's local origin where the instance origin was on screen, and draw
    * the artboard in the symbol's local space.
    */
-  private onEditContextChanged(): void {
-    const next = this.documentManager.getContextOriginOffset();
-    const dx = next.x - this.contextOriginOffset.x;
-    const dy = next.y - this.contextOriginOffset.y;
-    this.contextOriginOffset = next;
-    if (dx !== 0 || dy !== 0) {
-      const state = this.camera.getState();
-      this.camera.setState({ ...state, x: state.x - dx, y: state.y - dy });
+  private onTileModeToggle(): void {
+    if (!this.documentManager.isEditingSymbol()) return;
+    const prev = tileModeStore.get();
+    if (prev.enabled) {
+      tileModeStore.set({ ...prev, enabled: false });
+      return;
     }
+    tileModeStore.set({
+      enabled: true,
+      auto: true,
+      rect: computeAutoTileRect(this.renderer.getContentBounds()),
+    });
+  }
+
+  private onTileModeSize(width: number, height: number): void {
+    if (!this.documentManager.isEditingSymbol()) return;
+    const prev = tileModeStore.get();
+    tileModeStore.set({
+      ...prev,
+      enabled: true,
+      auto: false,
+      rect: resizeTileRect(prev.rect, width, height),
+    });
+  }
+
+  private onTileModeAuto(): void {
+    if (!this.documentManager.isEditingSymbol()) return;
+    const prev = tileModeStore.get();
+    tileModeStore.set({
+      ...prev,
+      enabled: true,
+      auto: true,
+      rect: computeAutoTileRect(this.renderer.getContentBounds()),
+    });
+  }
+
+  private isIsolatedSymbolEdit(): boolean {
+    const ctx = this.documentManager?.getEditContext();
+    if (!ctx) return false;
+    const top = ctx[ctx.length - 1];
+    return !!top && top.instanceIid == null;
+  }
+
+  /**
+   * Put world (0, 0) at the center of the dock-safe viewport, zoom 1, rotation 0.
+   */
+  private centerCameraOnOrigin(immediate: boolean): void {
+    const vw = this.config.viewportWidth;
+    const vh = this.config.viewportHeight;
+    const ins = getStageFitViewportInsets(vw, vh);
+    const availW = Math.max(1, vw - ins.left - ins.right);
+    const availH = Math.max(1, vh - ins.top - ins.bottom);
+    const safeCx = ins.left + availW / 2;
+    const safeCy = ins.top + availH / 2;
+    const z = 1;
+    const tx = -(safeCx - vw / 2) / z;
+    const ty = -(safeCy - vh / 2) / z;
+    if (immediate) {
+      this.camera.setState({ x: tx, y: ty, zoom: z, rotation: 0 });
+      return;
+    }
+    this.camera.setPosition(tx, ty);
+    this.camera.zoom = z;
+    this.camera.rotation = 0;
+    scheduler.wake();
+  }
+
+  /** Stage fill, origin axes, and tiled repeat follow the edit context. */
+  private syncSymbolEditVisuals(): void {
+    const ctx = this.documentManager.getEditContext();
+    const editing = ctx.length > 0;
+    const isIsolated = editing && ctx[ctx.length - 1]!.instanceIid == null;
+    const tileState = tileModeStore.get();
+    const activeTile = editing && tileState.enabled ? tileState.rect : null;
     const toLocal = composeContextToLocal(
-      this.documentManager.getEditContext().map((ref) => ({
+      ctx.map((ref) => ({
         instanceIid: ref.instanceIid,
         matrix: ref.worldMatrix,
       })),
     );
+    this.stageLayer.setVisible(!editing || (!isIsolated && !activeTile));
     this.stageLayer.setLocalTransform(toLocal ? [...toLocal] : null);
+    this.feedbackLayer.setShowOriginAxes(isIsolated);
+    this.feedbackLayer.setTileRect(activeTile);
+    this.renderer.setTileRect(activeTile);
+    this.cameraChanged();
+  }
+
+  private onEditContextChanged(): void {
+    const next = this.documentManager.getContextOriginOffset();
+    const ctx = this.documentManager.getEditContext();
+    const depth = ctx.length;
+    const top = ctx[depth - 1] ?? null;
+    const isIsolated = depth > 0 && top?.instanceIid == null;
+
+    if (depth > this.prevContextDepth && isIsolated) {
+      this.savedContextCameras.set(this.prevContextDepth, this.camera.getState());
+      this.centerCameraOnOrigin(true);
+    } else if (depth < this.prevContextDepth && this.savedContextCameras.has(depth)) {
+      this.camera.setState(this.savedContextCameras.get(depth)!);
+      for (const key of [...this.savedContextCameras.keys()]) {
+        if (key >= depth) this.savedContextCameras.delete(key);
+      }
+    } else {
+      const dx = next.x - this.contextOriginOffset.x;
+      const dy = next.y - this.contextOriginOffset.y;
+      if (dx !== 0 || dy !== 0) {
+        const state = this.camera.getState();
+        this.camera.setState({ ...state, x: state.x - dx, y: state.y - dy });
+      }
+    }
+    this.contextOriginOffset = next;
+    this.prevContextDepth = depth;
+
+    if (depth === 0 && tileModeStore.get().enabled) {
+      tileModeStore.set({ ...tileModeStore.get(), enabled: false });
+    } else if (depth > 0 && tileModeStore.get().enabled) {
+      const rect = computeAutoTileRect(this.renderer.getContentBounds());
+      tileModeStore.set({ ...tileModeStore.get(), rect, auto: true });
+    }
+
     this.selectionController.discardSelection();
     this.directSelectController.clearSelection();
     this.functionsPanel.close("hidden");
-    // The camera state was set directly above (no easing), so every
-    // camera-space surface repaints.
-    this.cameraChanged();
+    this.syncSymbolEditVisuals();
   }
 
   /** Leave the innermost symbol (Esc / breadcrumb). */
@@ -2354,6 +2504,18 @@ class App {
         void this.svgImportPopup.openForFile(file);
         return;
       }
+      if (isGlbFile(file)) {
+        void this.glbImportPopup.openForFile(
+          file,
+          null,
+          this.documentManager.getFrameRate(),
+        );
+        return;
+      }
+      if (file.name.toLowerCase().endsWith(".flipcel-proj.json")) {
+        void this.blenderImportPopup.openForFile(file);
+        return;
+      }
       if (!isImageFile(file)) return;
       const { layers, activeLayerId } = layerStore.get();
       const active = layers.find((l) => l.id === activeLayerId);
@@ -2375,8 +2537,98 @@ class App {
     await this.imageImportPopup.openForFile(file, anchor);
   }
 
-  private async onGenerateImageReady(detail: GenerateImageReadyDetail) {
-    await this.imageImportPopup.openForFile(detail.file, detail.anchor);
+  private async onImportGlbOpen(anchor: HTMLElement) {
+    const file = await pickGlbFile();
+    if (!file) return;
+    if (!isGlbFile(file)) {
+      alert("Please choose a .glb file.");
+      return;
+    }
+    await this.glbImportPopup.openForFile(
+      file,
+      anchor,
+      this.documentManager.getFrameRate(),
+    );
+  }
+
+  private async onImportGlb(detail: GlbImportDetail) {
+    await this.timelineSession.commitLiveEdits();
+    try {
+      const stage = stageStore.get();
+      const built = buildGlbFrames(
+        detail.scene,
+        { width: stage.width, height: stage.height },
+        this.documentManager.palette,
+        detail.options,
+      );
+      try {
+        const layerName = deriveLayerNameFromGlbFile(detail.file.name);
+        this.documentManager.importVectorLayerFrames({
+          name: layerName,
+          frames: built.map((fr) => ({
+            frameIndex: fr.frameIndex,
+            json: fr.encodedJson,
+          })),
+        });
+      } finally {
+        for (const fr of built) fr.layer?.free();
+      }
+      this.historyManager.snapshot("Import 3D (.glb)");
+      this.requestRedraw();
+    } catch (err) {
+      console.error("GLB import failed", err);
+      alert("3D (.glb) import failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      this.glbImportPopup.importFinished();
+      this.filePanel.hidePanel();
+    }
+  }
+
+  private async onImportBlender(detail: BlenderImportDetail) {
+    await this.timelineSession.commitLiveEdits();
+    try {
+      const text = await detail.file.text();
+      if (!text.trim()) {
+        alert("That Blender projection file is empty.");
+        return;
+      }
+      const stage = stageStore.get();
+      const parsed = parseProjectionFile(text, stage, {
+        matchImportedCanvasSize: detail.options.matchImportedCanvasSize,
+      });
+      if (detail.options.matchImportedCanvasSize) {
+        stageStore.update((s) => ({
+          ...s,
+          width: parsed.targetStagePx.width,
+          height: parsed.targetStagePx.height,
+        }));
+      }
+      const built = buildProjectionFrames(
+        parsed,
+        this.documentManager.palette,
+        detail.options,
+      );
+      try {
+        const layerName = deriveLayerNameFromFile(detail.file.name);
+        this.documentManager.importVectorLayerFrames({
+          name: layerName,
+          frames: built.map((fr) => ({
+            frameIndex: fr.frameIndex,
+            json: fr.encodedJson,
+          })),
+        });
+      } finally {
+        for (const fr of built) fr.layer?.free();
+      }
+      this.historyManager.snapshot("Import Blender Projection");
+      this.requestRedraw();
+    } catch (err) {
+      console.error("Blender projection import failed", err);
+      alert("Blender projection import failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      this.blenderImportPopup.importFinished();
+      this.filePanel.hidePanel();
+    }
   }
 
   private async onImportSvgOpen(anchor: HTMLElement) {

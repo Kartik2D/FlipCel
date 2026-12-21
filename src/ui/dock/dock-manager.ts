@@ -19,7 +19,7 @@ import {
   type DropTarget,
 } from "./types";
 
-const DOCK_STORAGE_KEY = "flipcel.dock.v1";
+const DOCK_STORAGE_KEY = "flipcel.dock.v2";
 const MIN_CANVAS_W = 240;
 const MIN_CANVAS_H = 160;
 const MIN_LANE_SIZE = 56;
@@ -38,36 +38,12 @@ export function defaultDockLayout(): DockLayoutState {
   return {
     version: 1,
     lanes: {
-      top: [
-        {
-          id: "lane-top-bar",
-          size: 84,
-          slots: [
-            {
-              id: "slot-top-bar",
-              panelId: "top-bar",
-              weight: 1,
-            },
-          ],
-        },
-      ],
-      left: [
-        {
-          id: "lane-left-tools",
-          size: 126,
-          slots: [
-            {
-              id: "slot-tools",
-              panelId: "tools-panel",
-              weight: 1,
-            },
-          ],
-        },
-      ],
+      top: [],
+      left: [],
       right: [],
       bottom: [],
     },
-    laneOrder: ["lane-top-bar", "lane-left-tools"],
+    laneOrder: [],
   };
 }
 
@@ -831,7 +807,7 @@ class DockManager {
     if (panelId === "top-bar") {
       const side = el.getAttribute("dock-side");
       const dockedRect = el.getBoundingClientRect();
-      const leftEl = el.shadowRoot?.querySelector<HTMLElement>(".topbar-left");
+      const leftEl = el.shadowRoot?.querySelector<HTMLElement>(".topbar-left-group");
       const groupEl = el.shadowRoot?.querySelector<HTMLElement>(".dock-group-panels");
       const playbackEl = el.shadowRoot?.querySelector<HTMLElement>(".topbar-playback");
       const leftW = leftEl?.getBoundingClientRect().width ?? 80;

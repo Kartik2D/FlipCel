@@ -1,5 +1,5 @@
 import { html, css, nothing, type TemplateResult } from "lit";
-import { customElement, property } from "lit/decorators.js";
+import { customElement } from "lit/decorators.js";
 import { type ToolId, getTool } from "../../tools/registry";
 import { paintModeAccent } from "../../tools/paint-mode";
 import { toolStore, toolSettingsStore, StoreController } from "../../state";
@@ -18,8 +18,6 @@ const HOLD_SLOP_PX = 10;
 
 @customElement("flipcel-tools-panel")
 export class FlipCelToolsPanel extends FloatingPanel {
-  @property({ type: Boolean, reflect: true }) override masonry = false;
-
   private tool = new StoreController(this, toolStore);
   private settings = new StoreController(this, toolSettingsStore);
 
@@ -49,6 +47,16 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
   protected override usesFaceScrollbar(): boolean {
     return false;
+  }
+
+  /** One square icon plus the group inset, so a docked rail can collapse to a single column. */
+  protected override measureContentMinWidth(): number {
+    const face = this.renderRoot.querySelector<HTMLElement>(".face");
+    const cs = face ? getComputedStyle(face) : null;
+    const padX = cs
+      ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+      : 16;
+    return Math.ceil(38 + 16 + padX);
   }
 
   /** Use the compact tools header instead of the standard titled bar. */
@@ -104,47 +112,10 @@ export class FlipCelToolsPanel extends FloatingPanel {
         calc(var(--block-radius) - var(--block-border-width, 0px));
     }
 
-    .tools-rail {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: var(--flipcel-space-2, 8px);
-      width: 100%;
-      min-width: 0;
-      container-type: inline-size;
-    }
-
-    .tool-group {
-      display: grid;
-      grid-template-columns: repeat(2, 38px);
-      gap: 6px;
-      width: fit-content;
-      max-width: 100%;
-      min-width: 0;
-      box-sizing: border-box;
-      padding: var(--flipcel-space-2, 8px);
-      border-radius: var(--flipcel-content-radius, 6px);
-      background: var(
-        --flipcel-panel-inset-bg,
-        color-mix(
-          in srgb,
-          var(--flipcel-panel-depth, #d4d4d4) 45%,
-          var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
-        )
-      );
-    }
-
-    @container (max-width: 97px) {
-      .tool-group {
-        grid-template-columns: 38px;
-      }
-    }
-
-    .tools-rail blocky-button {
+    .panel-group blocky-button {
       display: block;
       width: 100%;
-      max-width: 38px;
-      max-height: 38px;
+      max-width: 44px;
       justify-self: center;
       aspect-ratio: 1;
       box-sizing: border-box;
@@ -155,7 +126,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
       --block-font-color: var(--block-border, #555555);
     }
 
-    .tools-rail .tool-icon {
+    .panel-group .tool-icon {
       position: relative;
       display: flex;
       align-items: center;
@@ -166,7 +137,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
       color: inherit;
     }
 
-    .tools-rail .tool-icon svg {
+    .panel-group .tool-icon svg {
       display: block;
       width: 100%;
       height: 100%;
@@ -207,32 +178,6 @@ export class FlipCelToolsPanel extends FloatingPanel {
       border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
         calc(var(--block-radius) - var(--block-border-width, 0px));
       overflow-y: auto;
-    }
-
-    :host([docked]) .tool-group {
-      justify-content: center;
-    }
-
-    :host([docked][dock-side="top"]) .tools-rail,
-    :host([docked][dock-side="bottom"]) .tools-rail {
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: center;
-    }
-
-    :host([docked][dock-side="top"]) .tool-group,
-    :host([docked][dock-side="bottom"]) .tool-group {
-      display: inline-flex;
-      flex-wrap: wrap;
-      width: auto;
-      justify-content: center;
-    }
-
-    :host([docked][dock-side="top"]) .tools-rail blocky-button,
-    :host([docked][dock-side="bottom"]) .tools-rail blocky-button {
-      width: 38px;
-      height: 38px;
     }
   `;
 
@@ -382,9 +327,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
           <div class="tools-drag-pill" aria-hidden="true"></div>
         </div>
         <div class="panel-body">
-          <div class="face">
-            <div class="panel-form">${content}</div>
-          </div>
+          <div class="face">${content}</div>
         </div>
       </div>
     `;
@@ -392,15 +335,15 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
   render() {
     return this.renderToolsBlock(html`
-      <div class="tools-rail" data-interactive>
+      <flipcel-masonry class="panel-form" min-col="96" data-interactive>
         ${FlipCelToolsPanel.TOOL_GROUPS.map(
           (group) => html`
-            <div class="tool-group">
+            <div class="panel-group btn-group-icons">
               ${group.map((toolId) => this.renderToolButton(toolId))}
             </div>
           `,
         )}
-      </div>
+      </flipcel-masonry>
     `);
   }
 }

@@ -218,6 +218,57 @@ const square = prepareOffset([rectRing(0, 0, 100, 100)]);
 }
 
 {
+  // Adjacent fills unioned: offset follows the outer silhouette, not the shared edge.
+  const src = new VectorLayer();
+  src.paint([rectRing(0, 0, 50, 100)], 1);
+  src.paint([rectRing(50, 0, 50, 100)], 2);
+  const united = regionOpRings(
+    src.regions().flatMap((region) => region.rings),
+    [],
+    BoolOp.Union,
+  );
+  src.free();
+  const mesh = prepareOffset(united);
+  const outer = offsetBand(mesh, 10, false);
+  const outerLayer = paint(outer);
+  check("mesh outline misses shared edge", outerLayer.faceAt({ x: 50, y: 50 }) === 0);
+  check("mesh outline covers outer left", outerLayer.faceAt({ x: -5, y: 50 }) === 1);
+  check("mesh outline covers outer right", outerLayer.faceAt({ x: 105, y: 50 }) === 1);
+  outerLayer.free();
+  const inner = offsetBand(mesh, 8, true);
+  const innerLayer = paint(inner);
+  check("mesh inner outline misses shared edge", innerLayer.faceAt({ x: 50, y: 50 }) === 0);
+  check("mesh inner outline hugs outer edge", innerLayer.faceAt({ x: 4, y: 50 }) === 1);
+  innerLayer.free();
+
+  const lasso = polygonRing([
+    { x: -10, y: -10 },
+    { x: 60, y: -10 },
+    { x: 60, y: 110 },
+    { x: -10, y: 110 },
+  ]);
+  const clippedSrc = new VectorLayer();
+  clippedSrc.paint([rectRing(0, 0, 50, 100)], 1);
+  clippedSrc.paint([rectRing(50, 0, 50, 100)], 2);
+  const copy = clippedSrc.clone();
+  const lifted = lasso ? copy.splitOff([lasso]) : new VectorLayer();
+  copy.free();
+  const clipped = regionOpRings(
+    lifted.regions().flatMap((region) => region.rings),
+    [],
+    BoolOp.Union,
+  );
+  lifted.free();
+  clippedSrc.free();
+  const lassoMesh = prepareOffset(clipped);
+  const lassoBand = paint(offsetBand(lassoMesh, 10, false));
+  check("lasso keeps the covered fill", lassoBand.faceAt({ x: -5, y: 50 }) === 1);
+  check("lasso drops the shape outside", lassoBand.faceAt({ x: 105, y: 50 }) === 0);
+  check("lasso outline ignores the shared edge", lassoBand.faceAt({ x: 50, y: 50 }) === 0);
+  lassoBand.free();
+}
+
+{
   const layer = new VectorLayer();
   layer.paint([rectRing(0, 0, 100, 100)], 1);
   layer.erase([rectRing(30, 30, 40, 40)]);

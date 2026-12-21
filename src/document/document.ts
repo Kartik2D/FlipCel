@@ -866,11 +866,15 @@ export class DocumentManager {
       id: this.newSymbolId(),
       name: (def.name?.trim() || this.nextDefaultSymbolName()).slice(0, 64),
       duration: Math.max(1, Math.round(def.duration)),
-      tracks: def.tracks.map((t) => ({
-        ...t,
-        kind: "vector",
-        keyframes: t.keyframes.map((k) => ({ ...k })),
-      })),
+      tracks: def.tracks.map((t) => {
+        const fx = cloneFxList(t.fx);
+        return {
+          ...t,
+          kind: "vector",
+          ...(fx ? { fx } : { fx: undefined }),
+          keyframes: t.keyframes.map((k) => ({ ...k })),
+        };
+      }),
       tags: def.tags.map((t) => ({ ...t })),
     };
     this.symbols.set(symbol.id, symbol);
@@ -1186,6 +1190,67 @@ export class DocumentManager {
       y += e.ref.worldMatrix[5];
     }
     return { x, y };
+  }
+
+  /**
+   * Create a new vector layer populated with a sequence of imported keyframes
+   * (e.g., from Blender 2D Vector Projection). Empty frames (`json === null`)
+   * are inserted as explicit blank keyframes so previous frames do not hold.
+   */
+  importVectorLayerFrames(opts: {
+    name: string;
+    frames: ReadonlyArray<{ frameIndex: number; json: string | null }>;
+  }): string {
+    const id = generateLayerId();
+    const name = opts.name.trim().slice(0, 64) || "Blender Import";
+    this.renderer.createLayer(id, name);
+
+    const sorted = [...opts.frames].sort((a, b) => a.frameIndex - b.frameIndex);
+    let maxFrame = 0;
+    for (const f of sorted) {
+      if (f.frameIndex > maxFrame) maxFrame = f.frameIndex;
+    }
+    if (maxFrame + 1 > this.duration) {
+      this.duration = maxFrame + 1;
+    }
+
+    const keyframes: Keyframe[] = [];
+    if (sorted.length === 0) {
+      keyframes.push({ frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 });
+    } else {
+      if (sorted[0].frameIndex > 0) {
+        keyframes.push({ frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 });
+      }
+      for (const f of sorted) {
+        const frameIndex = Math.max(0, Math.round(f.frameIndex));
+        const contentId = f.json ? this.internContent(f.json) : EMPTY_CONTENT_ID;
+        const prev = keyframes[keyframes.length - 1];
+        if (prev && prev.frameIndex === frameIndex) {
+          prev.contentId = contentId;
+          prev.holdUntil = frameIndex;
+        } else {
+          keyframes.push({ frameIndex, contentId, holdUntil: frameIndex });
+        }
+      }
+    }
+
+    const track: LayerTrack = {
+      id,
+      name,
+      visible: true,
+      locked: false,
+      kind: "vector",
+      keyframes,
+    };
+    this.tracks.push(track);
+    this.renderer.reorderLayers([STAGE_LAYER_ID, ...this.tracks.map((t) => t.id)]);
+    this.renderer.setActiveLayer(id);
+    stageSelectedStore.set(false);
+    this.updateLayerStoreFromTracks(id);
+    this.loadedContent.delete(id);
+    this.reloadCurrentFrame();
+    this.publish();
+    return id;
   }
 
   /**
@@ -2258,6 +2323,7 @@ export class DocumentManager {
         maxY = Math.max(maxY, bounds.y + bounds.height);
         anyBounds = true;
       }
+      const fx = cloneFxList(track.fx);
       tracks.push({
         id: generateLayerId(),
         name: track.name,
@@ -2265,6 +2331,7 @@ export class DocumentManager {
         locked: false,
         kind: isSymbolTrack(track) ? "symbol" : "vector",
         ...(isSymbolTrack(track) && track.symbolId ? { symbolId: track.symbolId } : {}),
+        ...(fx ? { fx } : {}),
         ...(isSymbolTrack(track)
           ? (() => {
               const gotos = (track.gotos ?? [])

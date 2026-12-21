@@ -124,12 +124,6 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
       padding: 3px 4px;
     }
 
-    .row {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-    }
-
     .opacity-row {
       display: flex;
       flex-direction: column;

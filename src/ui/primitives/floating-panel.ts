@@ -1,6 +1,9 @@
 import { html, css, nothing, type TemplateResult } from "lit";
 import { property } from "lit/decorators.js";
 import { Block } from "./block";
+import { sharedLayoutStyles } from "./layout-styles";
+import type { FlipCelMasonry } from "./masonry";
+import "./masonry";
 import { dockManager } from "../dock/dock-manager";
 import { isDockablePanelId } from "../dock/types";
 import {
@@ -31,6 +34,7 @@ export class FloatingPanel extends Block {
 
   static styles = css`
     ${Block.styles}
+    ${sharedLayoutStyles}
 
     :host {
       position: fixed;
@@ -178,36 +182,14 @@ export class FloatingPanel extends Block {
       width: max(28px, 22%);
     }
 
-    /* Form stack: use inside .face for sliders, fields, toggles */
+    /* Form stack: use inside .face for sliders, fields, toggles.
+       Wide panels pack this element via <flipcel-masonry>. */
     .panel-form {
       display: flex;
       flex-direction: column;
       gap: var(--flipcel-space-2, 8px);
       width: 100%;
       min-width: 0;
-    }
-
-    /* Responsive masonry: sections pack into columns as the panel widens. */
-    :host([masonry]) .panel-form {
-      display: block;
-      columns: var(--panel-masonry-column-width, 200px);
-      column-gap: var(--flipcel-space-2, 8px);
-    }
-
-    :host([masonry]) .panel-form > * {
-      break-inside: avoid;
-      page-break-inside: avoid;
-      -webkit-column-break-inside: avoid;
-      display: inline-block;
-      width: 100%;
-      max-width: 100%;
-      margin: 0 0 var(--flipcel-space-2, 8px);
-      vertical-align: top;
-      box-sizing: border-box;
-    }
-
-    :host([masonry]) .panel-form > *:last-child {
-      margin-bottom: 0;
     }
 
     .panel-form section {
@@ -381,40 +363,6 @@ export class FloatingPanel extends Block {
 
     .panel-header-close:focus {
       outline: none;
-    }
-
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      width: 100%;
-      min-width: 0;
-    }
-
-    .grid > blocky-button {
-      min-width: 0;
-      width: 100%;
-      max-width: 100%;
-      justify-self: stretch;
-    }
-
-    /* Pairwise button rows: at most two across, then wrap.
-       Lone buttons stay one column (do not span the full row). */
-    .row {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-      align-items: stretch;
-      min-width: 0;
-      width: 100%;
-    }
-    .row > * {
-      min-width: 0;
-    }
-
-    .row > blocky-button {
-      width: 100%;
-      max-width: 100%;
     }
 
     .panel-form label {
@@ -933,7 +881,11 @@ export class FloatingPanel extends Block {
     const block = this.renderRoot.querySelector<HTMLElement>(".block");
     if (!block) return this.getScrollableMinWidth();
     const face = this.renderRoot.querySelector<HTMLElement>(".face");
-    const containedEls = [...this.renderRoot.querySelectorAll<HTMLElement>(".face, .tools-rail")];
+    const containedEls = [...this.renderRoot.querySelectorAll<HTMLElement>(".face")];
+    const masonries = [
+      ...this.renderRoot.querySelectorAll<FlipCelMasonry>("flipcel-masonry"),
+    ];
+    for (const masonry of masonries) masonry.resetLayout();
 
     const prevHost = {
       width: this.style.width,
@@ -967,6 +919,7 @@ export class FloatingPanel extends Block {
       containedEls.forEach((el, i) => {
         el.style.containerType = prevContainerTypes[i];
       });
+      for (const masonry of masonries) masonry.layout();
     }
   }
 
@@ -979,6 +932,9 @@ export class FloatingPanel extends Block {
     if (!block) return this.getScrollableMinHeight();
     const face = this.renderRoot.querySelector<HTMLElement>(".face");
     const body = this.renderRoot.querySelector<HTMLElement>(".panel-body");
+    const masonries = [
+      ...this.renderRoot.querySelectorAll<FlipCelMasonry>("flipcel-masonry"),
+    ];
 
     const prevHost = {
       width: this.style.width,
@@ -1030,6 +986,8 @@ export class FloatingPanel extends Block {
         face.style.flex = "0 0 auto";
         face.style.overflowY = "visible";
       }
+      void block.offsetWidth;
+      for (const masonry of masonries) masonry.layout();
       void block.offsetHeight;
       const measured = Math.ceil(block.getBoundingClientRect().height);
       return measured > 0 ? measured : this.getScrollableMinHeight();
@@ -1055,6 +1013,7 @@ export class FloatingPanel extends Block {
         face.style.flex = prevFace.flex;
         face.style.overflowY = prevFace.overflowY;
       }
+      for (const masonry of masonries) masonry.layout();
     }
   }
 
@@ -1117,7 +1076,9 @@ export class FloatingPanel extends Block {
         ${this.renderDragHandlePill(title)}
         <div class="panel-body">
           <div class="face">
-            <div class="panel-form">${content}</div>
+            ${this.masonry
+              ? html`<flipcel-masonry class="panel-form">${content}</flipcel-masonry>`
+              : html`<div class="panel-form">${content}</div>`}
           </div>
         </div>
         ${this.renderPanelFooter(footer)}

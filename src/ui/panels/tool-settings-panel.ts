@@ -89,7 +89,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
 
     .shape-grid {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(36px, 100%), 1fr));
       gap: 6px;
       width: 100%;
       min-width: 0;
@@ -169,12 +169,6 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     .range-pair-thumb[active] {
       background: var(--panel-accent-hover);
       z-index: 2;
-    }
-
-    .select-clipboard-actions {
-      display: flex;
-      gap: 8px;
-      margin-top: 4px;
     }
   `;
 
@@ -736,7 +730,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       ${currentToolId === "artistic-text" ? this.renderArtisticTextFont() : ""}
       ${currentToolId === "select"
         ? html`
-            <div class="select-clipboard-actions">
+            <div class="btn-group">
               <blocky-button
                 flat
                 stretch

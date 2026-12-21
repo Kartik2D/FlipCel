@@ -374,12 +374,10 @@ export class FlipCelFilePanel extends FloatingPanel {
               @keydown=${(e: KeyboardEvent) => this.onNameKeydown(e)}
             />
           </label>
-          <div class="row">
+          <div class="btn-group">
             <blocky-button flat accent @click=${() => this.emit("doc-new")}
               >New</blocky-button
             >
-          </div>
-          <div class="row">
             <blocky-button flat @click=${() => this.emit("doc-save")}
               >Save JSON</blocky-button
             >
@@ -387,7 +385,7 @@ export class FlipCelFilePanel extends FloatingPanel {
               >Open JSON</blocky-button
             >
           </div>
-          <div class="row">
+          <div class="btn-group">
             <blocky-button
               flat
               data-panel-trigger="image-import-popup"
@@ -402,17 +400,15 @@ export class FlipCelFilePanel extends FloatingPanel {
                 this.emit("import-svg-open", e.currentTarget as HTMLElement)}
               >Import SVG</blocky-button
             >
-          </div>
-          <div class="row">
             <blocky-button
               flat
-              data-panel-trigger="generate-image-popup"
+              data-panel-trigger="glb-import-popup"
               @click=${(e: Event) =>
-                this.emit("generate-image-open", e.currentTarget as HTMLElement)}
-              >Generate Image</blocky-button
+                this.emit("import-glb-open", e.currentTarget as HTMLElement)}
+              >Import 3D (.glb)</blocky-button
             >
           </div>
-          <div class="row">
+          <div class="btn-group">
             <blocky-button
               flat
               data-panel-trigger="svg-export-popup"

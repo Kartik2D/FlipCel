@@ -23,6 +23,7 @@ import { contentToSvgPaths, layerToSvgPaths } from "./svg";
 import { EMPTY_CONTENT_ID } from "../document/keyframes";
 import {
   childFrameFor,
+  cloneSymbol,
   normalizeSymbol,
   resolveSymbolFrame,
   resolveTrackPlaybackAtFrame,
@@ -362,6 +363,41 @@ const resolver: SymbolResolver = {
     symbolTrack?.gotos?.length === 1 && symbolTrack.gotos[0]?.frame === 1 && symbolTrack.gotos[0]?.target.kind === "frame",
   );
   check("vector tracks drop gotos", loaded?.tracks.find((t) => t.id === "v")?.gotos === undefined);
+}
+
+{
+  const loaded = normalizeSymbol(
+    {
+      id: "fxs",
+      name: "Fx",
+      duration: 1,
+      tags: [],
+      tracks: [
+        {
+          id: "t",
+          name: "L",
+          visible: true,
+          locked: false,
+          kind: "vector",
+          fx: [
+            { id: "fx1", shaderId: "outline", enabled: true, params: { u_thickness: 3, u_curve: -0.25 } },
+            { id: "bad", shaderId: "" },
+          ],
+          keyframes: [{ frameIndex: 0, contentId: "c-red", holdUntil: 0 }],
+        },
+      ],
+    },
+    "fxs",
+  );
+  const fx = loaded?.tracks[0]?.fx;
+  check("symbol keeps layer fx", fx?.length === 1 && fx[0]?.shaderId === "outline" && fx[0]?.params.u_thickness === 3);
+  const cloned = loaded ? cloneSymbol(loaded) : null;
+  if (cloned?.tracks[0]?.fx?.[0]) cloned.tracks[0].fx[0].params.u_thickness = 9;
+  check("cloneSymbol detaches fx", loaded?.tracks[0]?.fx?.[0]?.params.u_thickness === 3);
+  const layers = loaded
+    ? resolveSymbolFrame(loaded, 0, { getSymbol: () => null, getContent: (id) => contents.get(id) ?? "" })
+    : [];
+  check("resolved symbol layer carries fx", layers[0]?.fx?.[0]?.shaderId === "outline");
 }
 
 if (failures > 0) {

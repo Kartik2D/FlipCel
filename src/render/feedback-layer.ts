@@ -24,6 +24,7 @@ import {
 import { snapGuidesStore } from "../editing/snap";
 import type { ToolId } from "../tools/registry";
 import type { BrushTip } from "../tools/brush";
+import type { TileRect } from "../geometry/tiling";
 import { scheduler, Surface } from "./frame-scheduler";
 
 export class FeedbackLayer {
@@ -49,6 +50,10 @@ export class FeedbackLayer {
   /** Offset-tool preview, in world px. */
   private offsetPreview: Path2D | null = null;
   private offsetPreviewColor = "#037ffc";
+  /** Isolated symbol edit: world axes through the origin. */
+  private showOriginAxes = false;
+  /** Canonical tile outline while tiled mode is on. */
+  private tileRect: TileRect | null = null;
 
   /** Cached grid + symmetry guides at the current camera/prefs. */
   private staticCanvas: HTMLCanvasElement | null = null;
@@ -148,6 +153,29 @@ export class FeedbackLayer {
     this.invalidate();
   }
 
+  setShowOriginAxes(show: boolean) {
+    if (this.showOriginAxes === show) return;
+    this.showOriginAxes = show;
+    this.invalidate();
+  }
+
+  setTileRect(rect: TileRect | null) {
+    const prev = this.tileRect;
+    if (
+      prev === rect ||
+      (prev &&
+        rect &&
+        prev.x === rect.x &&
+        prev.y === rect.y &&
+        prev.width === rect.width &&
+        prev.height === rect.height)
+    ) {
+      return;
+    }
+    this.tileRect = rect;
+    this.invalidate();
+  }
+
   setPlaybackActive(playing: boolean) {
     if (this.playbackActive === playing) return;
     this.playbackActive = playing;
@@ -244,6 +272,10 @@ export class FeedbackLayer {
       this.gridMinorOpacity,
       this.gridMajorOpacity,
       sym,
+      this.showOriginAxes ? 1 : 0,
+      this.tileRect
+        ? `${this.tileRect.x},${this.tileRect.y},${this.tileRect.width},${this.tileRect.height}`
+        : "",
     ].join("|");
   }
 
@@ -255,7 +287,9 @@ export class FeedbackLayer {
 
     const w = this.ctx.canvas.width;
     const h = this.ctx.canvas.height;
-    const show = (this.gridEnabled || this.symmetryVisible()) && !!this.camera;
+    const show =
+      (this.gridEnabled || this.symmetryVisible() || this.showOriginAxes || !!this.tileRect) &&
+      !!this.camera;
     this.staticHasContent = show;
     if (!show) return;
 
@@ -270,7 +304,84 @@ export class FeedbackLayer {
     octx.clearRect(0, 0, w, h);
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.drawGrid(octx);
+    this.drawOriginAxes(octx);
+    this.drawTileBoundary(octx);
     this.drawSymmetryGuide(octx);
+  }
+
+  /** World X (red) and Y (green) through the symbol origin. */
+  private drawOriginAxes(ctx: CanvasRenderingContext2D) {
+    if (!this.showOriginAxes || !this.camera) return;
+    const bounds = this.camera.getWorldBounds();
+    const pad = Math.max(bounds.width, bounds.height);
+    const x0 = this.worldToScreen(bounds.x - pad, 0);
+    const x1 = this.worldToScreen(bounds.x + bounds.width + pad, 0);
+    const y0 = this.worldToScreen(0, bounds.y - pad);
+    const y1 = this.worldToScreen(0, bounds.y + bounds.height + pad);
+    const origin = this.worldToScreen(0, 0);
+
+    const axis = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      core: string,
+    ) => {
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.strokeStyle = core;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+    };
+
+    ctx.save();
+    ctx.setLineDash([]);
+    axis(x0.x, x0.y, x1.x, x1.y, "rgba(220, 82, 82, 0.75)");
+    axis(y0.x, y0.y, y1.x, y1.y, "rgba(72, 176, 112, 0.75)");
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, 4, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Dashed outline of the canonical tile (camera rotation included). */
+  private drawTileBoundary(ctx: CanvasRenderingContext2D) {
+    const tile = this.tileRect;
+    if (!tile || !this.camera) return;
+    const corners = [
+      this.worldToScreen(tile.x, tile.y),
+      this.worldToScreen(tile.x + tile.width, tile.y),
+      this.worldToScreen(tile.x + tile.width, tile.y + tile.height),
+      this.worldToScreen(tile.x, tile.y + tile.height),
+    ];
+    const stroke = () => {
+      ctx.beginPath();
+      ctx.moveTo(corners[0]!.x, corners[0]!.y);
+      for (let i = 1; i < corners.length; i++) ctx.lineTo(corners[i]!.x, corners[i]!.y);
+      ctx.closePath();
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    ctx.lineWidth = 2.5;
+    stroke();
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.7)";
+    ctx.lineWidth = 1.25;
+    stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   /**

@@ -44,6 +44,7 @@ function renderExamplePreview(id: string) {
  */
 @customElement("flipcel-startup-panel")
 export class FlipCelStartupPanel extends FloatingPanel {
+  @property({ type: Boolean, reflect: true }) override masonry = false;
   @property({ type: Boolean }) canRestoreAutosave = false;
 
   private themeMode = new StoreController(this, themeModeStore);

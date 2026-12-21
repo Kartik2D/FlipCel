@@ -101,6 +101,11 @@ check("all built-in shaders declare parseable params", () => {
   assert.equal(byId.get("shadow")?.[5]?.type, "color");
   assert.deepEqual(byId.get("line-boil")?.map((s) => s.name), ["u_strength", "u_scale", "u_hold"]);
   assert.deepEqual(byId.get("pixelate")?.map((s) => s.name), ["u_pixel_size"]);
+  assert.deepEqual(byId.get("outline")?.map((s) => s.name), ["u_thickness", "u_curve", "u_color"]);
+  assert.equal(byId.get("outline")?.[2]?.type, "color");
+  assert.equal(byId.get("outline")?.[0]?.default, 4);
+  assert.equal(byId.get("outline")?.[1]?.min, -1);
+  assert.equal(byId.get("outline")?.[1]?.max, 1);
 });
 
 check("rgbToHex and hexToRgb round-trip", () => {
@@ -177,7 +182,24 @@ check("computeFxWorldPadding computes directional built-in pads and flags custom
   assert.equal(softShadow?.[1]?.samplePrevInput, true);
   assert.equal(softShadow?.[1]?.code.includes("u_src"), true);
   assert.equal(expandBuiltinPasses("shadow", { u_blur: 0 })?.length, 1);
+  assert.equal(expandBuiltinPasses("outline", {})?.length, 0);
+  assert.equal(expandBuiltinPasses("outline", { u_thickness: 0 })?.length, 0);
   assert.equal(expandBuiltinPasses("wiggle", {}), null);
+
+  const outlinePad = computeFxWorldPadding(
+    [{ id: "o", shaderId: "outline", enabled: true, params: { u_thickness: 10, u_curve: 0 } }],
+    1280,
+    720,
+  );
+  assert.equal(outlinePad.left, 12);
+  assert.equal(outlinePad.top, 12);
+  const curvedPad = computeFxWorldPadding(
+    [{ id: "o2", shaderId: "outline", enabled: true, params: { u_thickness: 10, u_curve: -1 } }],
+    1280,
+    720,
+  );
+  assert.equal(curvedPad.right, 22);
+  assert.equal(curvedPad.bottom, 22);
 
   const customPad = computeFxWorldPadding(
     [{ id: "3", shaderId: "custom-1", enabled: true, params: {} }],
@@ -194,6 +216,7 @@ check("shaderTimeDependencies identifies static vs time/frame-driven shaders", (
   assert.deepEqual(byId.get("blur"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("shadow"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("pixelate"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("outline"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("shine"), { usesTime: true, usesFrame: false });
   assert.deepEqual(byId.get("line-boil"), { usesTime: false, usesFrame: true });
   assert.deepEqual(

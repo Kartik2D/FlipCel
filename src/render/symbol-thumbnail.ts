@@ -5,6 +5,8 @@
  */
 import { coveringKeyframeOf } from "../document/keyframes";
 import type { SymbolDefinition, SymbolResolver } from "../document/symbols";
+import { stageStore } from "../state/document-ui";
+import { computeFxWorldPadding } from "./fx/builtins";
 import type { StageRenderer } from "./stage-renderer";
 import { instanceContent } from "../vector/content";
 
@@ -23,7 +25,15 @@ export function symbolThumbnailSignature(symbol: SymbolDefinition): string {
   const parts: string[] = [];
   for (const t of symbol.tracks) {
     if (!t.visible) continue;
-    parts.push(coveringKeyframeOf(t, 0)?.contentId ?? "");
+    let part = coveringKeyframeOf(t, 0)?.contentId ?? "";
+    if (t.fx?.length) {
+      part +=
+        "#" +
+        t.fx
+          .map((e) => `${e.enabled ? 1 : 0}:${e.shaderId}:${JSON.stringify(e.params)}`)
+          .join(",");
+    }
+    parts.push(part);
   }
   return parts.join("|");
 }
@@ -55,10 +65,23 @@ function renderThumbnail(symbol: SymbolDefinition): string | null {
     );
     const b = renderer.contentBounds([json]);
     if (!b || !(b.width > 0 || b.height > 0)) return null;
-    const side = Math.max(b.width, b.height, 1e-6);
+    const stage = stageStore.get();
+    let margin = 0;
+    for (const t of symbol.tracks) {
+      if (!t.visible || !t.fx?.length) continue;
+      const pad = computeFxWorldPadding(t.fx, stage.width, stage.height);
+      margin = Math.max(margin, pad.left, pad.right, pad.top, pad.bottom);
+    }
+    const fitted = {
+      x: b.x - margin,
+      y: b.y - margin,
+      width: b.width + margin * 2,
+      height: b.height + margin * 2,
+    };
+    const side = Math.max(fitted.width, fitted.height, 1e-6);
     const square = {
-      x: b.x + b.width / 2 - side / 2,
-      y: b.y + b.height / 2 - side / 2,
+      x: fitted.x + fitted.width / 2 - side / 2,
+      y: fitted.y + fitted.height / 2 - side / 2,
       width: side,
       height: side,
     };

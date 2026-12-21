@@ -14,7 +14,8 @@
 import type { Point, CanvasConfig } from "../geometry/types";
 import type { StageRenderer } from "../render/stage-renderer";
 import type { Camera } from "../render/camera";
-import { configStore, modifiersStore, toolSettingsStore } from "../state/index";
+import { configStore, getActiveTileRect, modifiersStore, toolSettingsStore } from "../state/index";
+import { overlappedTileRange, wrapVectorLayerInPlace } from "../geometry/tiling";
 import { pixelToViewport } from "../geometry/coords";
 import { isConstrainMoveModifierHeld } from "../input/shortcuts";
 import { constrainAxisScreenDelta } from "./transform-gizmo";
@@ -122,14 +123,39 @@ export class MagnetController {
       return 0.5 * (1 + Math.cos(Math.PI * t));
     };
 
+    const tile = getActiveTileRect();
+    const worldRadius = radius / Math.max(1e-6, this.camera.zoom);
+    const range = tile
+      ? overlappedTileRange(
+          {
+            x: worldPoint.x - worldRadius,
+            y: worldPoint.y - worldRadius,
+            width: worldRadius * 2,
+            height: worldRadius * 2,
+          },
+          tile,
+        )
+      : null;
+    const bestWeight = (p: Px): number | null => {
+      if (!range || !tile) return weightAt(p);
+      let best: number | null = null;
+      for (let ky = range.minKy; ky <= range.maxKy; ky++) {
+        for (let kx = range.minKx; kx <= range.maxKx; kx++) {
+          const w = weightAt({ x: p.x + kx * tile.width, y: p.y + ky * tile.height });
+          if (w !== null && (best === null || w > best)) best = w;
+        }
+      }
+      return best;
+    };
+
     if (this.art) {
       for (const v of this.art.vertices()) {
-        const w = weightAt(v);
+        const w = bestWeight(v);
         if (w !== null && w > 0) this.vertices.push({ at: { ...v }, weight: w });
       }
       for (const e of this.art.edges()) {
         if (!e.ctrl) continue;
-        const w = weightAt(e.ctrl);
+        const w = bestWeight(e.ctrl);
         if (w !== null && w > 0) {
           this.ctrls.push({ a: { ...e.a }, b: { ...e.b }, ctrl: { ...e.ctrl }, weight: w });
         }
@@ -209,7 +235,14 @@ export class MagnetController {
 
   handleEnd(): void {
     if (!this.isActive) return;
-    if (this.didMove) this.onSnapshot?.();
+    if (this.didMove && this.art && this.layerId) {
+      const tile = getActiveTileRect();
+      if (tile) {
+        wrapVectorLayerInPlace(this.art, tile);
+        this.renderer.markLayerDirty(this.layerId);
+      }
+      this.onSnapshot?.();
+    }
     this.resetStroke();
   }
 

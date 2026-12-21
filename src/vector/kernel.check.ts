@@ -12,9 +12,11 @@ import {
   rectRing,
   regionOpRings,
   rotateAbout,
+  silhouetteRings,
   translation,
+  type Ring,
 } from "./kernel";
-import { ellipseRing, expandSymmetry, parsePathData, parseSvgShapes, strokeRings } from "./rings";
+import { ellipseRing, expandSymmetry, outlinePieces, outlineSamples, parsePathData, parseSvgShapes, strokeRings } from "./rings";
 import { decodeContent, encodeLayerContent } from "./content";
 import { Palette } from "./palette";
 
@@ -300,6 +302,42 @@ function check(name: string, ok: boolean, detail = ""): void {
   check("replaceChain kept fills", l.faceAt({ x: 50, y: 50 }) === 1 && l.faceAt({ x: -25, y: 50 }) === 2 && l.faceAt({ x: 130, y: 50 }) === 1);
   check("replaceChain refuses a non-edge", !l.replaceChain([{ x: 0, y: 0 }, { x: 77, y: 77 }], [{ kind: "L", to: { x: 77, y: 77 } }]));
   l.free();
+}
+
+{
+  const samples = outlineSamples(rectRing(0, 0, 100, 100), 10, 1);
+  const corner = samples.find((s) => Math.hypot(s.x, s.y) < 0.1);
+  const edge = samples.reduce((best, s) =>
+    Math.abs(s.y) + Math.abs(s.x - 50) < Math.abs(best.y) + Math.abs(best.x - 50) ? s : best,
+  );
+  check("curve thickens corners", !!corner && corner.r > edge.r * 2, `corner=${corner?.r} edge=${edge.r}`);
+  const even = outlineSamples(rectRing(0, 0, 100, 100), 10, 0);
+  check("curve 0 is even", even.length > 3 && even.every((s) => Math.abs(s.r - 10) < 1e-6));
+  const neg = outlineSamples(rectRing(0, 0, 100, 100), 10, -1);
+  const negCorner = neg.find((s) => Math.hypot(s.x, s.y) < 0.1);
+  const negEdge = neg.reduce((best, s) =>
+    Math.abs(s.y) + Math.abs(s.x - 50) < Math.abs(best.y) + Math.abs(best.x - 50) ? s : best,
+  );
+  check("negative curve thins corners", !!negCorner && negCorner.r < negEdge.r, `corner=${negCorner?.r} edge=${negEdge.r}`);
+  const layer = new VectorLayer();
+  layer.paint([rectRing(0, 0, 40, 20), rectRing(10, 0, 40, 20)], 1);
+  check("silhouette merges shared edges", silhouetteRings(layer).length === 1);
+  layer.free();
+
+  const ell: Ring = {
+    start: { x: 0, y: 0 },
+    segs: [
+      { kind: "L", to: { x: 40, y: 0 } },
+      { kind: "L", to: { x: 40, y: 10 } },
+      { kind: "L", to: { x: 10, y: 10 } },
+      { kind: "L", to: { x: 10, y: 40 } },
+      { kind: "L", to: { x: 0, y: 40 } },
+    ],
+  };
+  const pieces = outlinePieces(ell, 6, 1);
+  let far = 0;
+  for (const poly of pieces) for (const p of poly) far = Math.max(far, p.x, p.y, -p.x, -p.y);
+  check("concave outline stays near the contour", pieces.length > 4 && far < 40 + 6 * 2 + 1, `far=${far}`);
 }
 
 console.log(failures === 0 ? "\nkernel.check: all passed" : `\nkernel.check: ${failures} failure(s)`);

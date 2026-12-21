@@ -14,6 +14,7 @@ import {
 } from "./keyframes";
 import { resolveTrackContentAtFrame } from "./tweens";
 import type { PlacedInstance } from "../vector/content";
+import { cloneFxList, normalizeFxList, type LayerFxEntry } from "../render/fx/types";
 
 export type SymbolPlayMode = "loop" | "once" | "single";
 
@@ -31,6 +32,8 @@ export interface SymbolTrack {
   keyframes: Keyframe[];
   /** Host-timeline jumps for this symbol layer. Omitted when empty. */
   gotos?: GotoMarker[];
+  /** Per-layer shader FX, same stack as a scene layer. Omitted when empty. */
+  fx?: LayerFxEntry[];
 }
 
 export interface SymbolTag {
@@ -236,6 +239,8 @@ export type ResolvedSymbolLayer = {
   keyframeFrame: number;
   /** Goto + elapsed of this symbol track at the resolved child frame. */
   playback: SymbolPlayback;
+  /** Layer FX stack, when this symbol layer has one. */
+  fx?: LayerFxEntry[];
 };
 
 /** Visible symbol layers at `childFrame`, bottom → top. Tweens resolve here. */
@@ -259,12 +264,14 @@ export function resolveSymbolFrame(
       encodeJson,
     );
     if (!resolved.json && !resolved.instance) continue;
+    const fx = track.fx?.length ? track.fx : undefined;
     out.push({
       contentId: resolved.contentKey,
       json: resolved.json,
       instance: resolved.instance,
       keyframeFrame: resolved.keyframeFrame,
       playback: resolveTrackPlaybackAtFrame(track, frame),
+      ...(fx ? { fx } : {}),
     });
   }
   return out;
@@ -285,16 +292,20 @@ export function cloneSymbol(symbol: SymbolDefinition): SymbolDefinition {
     id: symbol.id,
     name: symbol.name,
     duration: symbol.duration,
-    tracks: symbol.tracks.map((t) => ({
-      ...t,
-      keyframes: t.keyframes.map((k) => ({
-        ...k,
-        ...(k.tween ? { tween: { ...k.tween } } : {}),
-      })),
-      ...(t.gotos?.length
-        ? { gotos: t.gotos.map((g) => ({ frame: g.frame, target: { ...g.target } })) }
-        : { gotos: undefined }),
-    })),
+    tracks: symbol.tracks.map((t) => {
+      const fx = cloneFxList(t.fx);
+      return {
+        ...t,
+        ...(fx ? { fx } : { fx: undefined }),
+        keyframes: t.keyframes.map((k) => ({
+          ...k,
+          ...(k.tween ? { tween: { ...k.tween } } : {}),
+        })),
+        ...(t.gotos?.length
+          ? { gotos: t.gotos.map((g) => ({ frame: g.frame, target: { ...g.target } })) }
+          : { gotos: undefined }),
+      };
+    }),
     tags: symbol.tags.map((t) => ({ ...t })),
   };
 }
@@ -355,6 +366,7 @@ export function normalizeSymbol(raw: unknown, fallbackId: string): SymbolDefinit
         ? t.symbolId
         : undefined;
     const gotos = kind === "symbol" ? normalizeGotos(t.gotos, duration) : [];
+    const fx = normalizeFxList(t.fx);
     tracks.push({
       id: t.id,
       name: typeof t.name === "string" ? t.name : "Layer",
@@ -364,6 +376,7 @@ export function normalizeSymbol(raw: unknown, fallbackId: string): SymbolDefinit
       ...(symbolId ? { symbolId } : {}),
       keyframes,
       ...(gotos.length > 0 ? { gotos } : {}),
+      ...(fx ? { fx } : {}),
     });
   }
   const tags: SymbolTag[] = [];

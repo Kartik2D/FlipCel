@@ -14,6 +14,10 @@ export interface FxPassInput {
   params: Record<string, LayerFxParamValue>;
   /** Bind `u_src` to the texture the previous pass sampled. */
   samplePrevInput?: boolean;
+  /** Bind `u_src` to the image saved by the latest `holdSource` pass. */
+  sampleSource?: boolean;
+  /** Remember this pass's input so a later pass can sample it via `sampleSource`. */
+  holdSource?: boolean;
 }
 
 export interface FxRenderContext {
@@ -491,6 +495,7 @@ export class LayerFxProcessor {
     let inputFbo: WebGLFramebuffer | null = null;
     let prevInput: WebGLTexture = slot.sourceTex;
     let prevFbo: WebGLFramebuffer | null = null;
+    let baseTex: WebGLTexture = slot.sourceTex;
 
     for (let i = 0; i < compiled.length; i++) {
       const { entry, pass } = compiled[i]!;
@@ -518,13 +523,28 @@ export class LayerFxProcessor {
       if (flipLoc) gl.uniform1f(flipLoc, isLast ? -1.0 : 1.0);
       const texLoc = u.get("u_tex");
       if (texLoc) gl.uniform1i(texLoc, 0);
-      if (pass.samplePrevInput) {
+      if (pass.holdSource && inputFbo) {
+        if (!slot.holdTex) slot.holdTex = this.createImmutableTexture(gl, w, h);
+        if (slot.holdTex) {
+          const drawFbo = isLast ? null : slot.fbos![i % 2]!;
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, inputFbo);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, slot.holdTex);
+          gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+          gl.bindFramebuffer(gl.READ_FRAMEBUFFER, drawFbo);
+          gl.activeTexture(gl.TEXTURE0);
+          baseTex = slot.holdTex;
+        }
+      } else if (pass.holdSource) {
+        baseTex = slot.sourceTex;
+      }
+      if (pass.sampleSource || pass.samplePrevInput) {
         const srcLoc = u.get("u_src");
         if (srcLoc) {
           const drawFbo = isLast ? null : slot.fbos![i % 2]!;
-          let srcTex = prevInput;
+          let srcTex = pass.sampleSource ? baseTex : prevInput;
           // The sharp snapshot lives in the FBO this pass is about to overwrite.
-          if (prevFbo && drawFbo === prevFbo) {
+          if (!pass.sampleSource && prevFbo && drawFbo === prevFbo) {
             if (!slot.holdTex) slot.holdTex = this.createImmutableTexture(gl, w, h);
             if (slot.holdTex) {
               gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevFbo);

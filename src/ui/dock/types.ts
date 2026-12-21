@@ -201,15 +201,6 @@ export const DOCKABLE_PANELS: Record<string, DockablePanelMeta> = {
     minWidth: 260,
     minHeight: 180,
   },
-  "wheel-panel": {
-    id: "wheel-panel",
-    title: "Wheel",
-    icon: "15",
-    preferredWidth: 248,
-    preferredHeight: 276,
-    minWidth: 224,
-    minHeight: 240,
-  },
 };
 
 export function isDockablePanelId(id: string): boolean {

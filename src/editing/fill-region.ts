@@ -19,6 +19,8 @@ import type { CanvasConfig } from "../geometry/types";
 import { PaintMode, mulAffine } from "../vector/kernel";
 import { cssToHex } from "../vector/palette";
 import { tracedSvgToWorldRings } from "../vector/paint";
+import { wrapPointToTile, wrapRingsToTile } from "../geometry/tiling";
+import { getActiveTileRect } from "../state/index";
 
 const FILL_MASK_MAX_SIDE = 768;
 const MATERIAL_ALPHA = 127;
@@ -807,7 +809,9 @@ function fillPocketAt(
   color: string,
   scope: SelectLayerScope,
 ): boolean | null {
-  const world = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+  const tile = getActiveTileRect();
+  const raw = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+  const world = tile ? wrapPointToTile(raw, tile).wrapped : raw;
   const fill = deps.renderer.getPalette().fillFor(color);
   const hit = deps.renderer.hitTest(world, scope);
   if (hit && hit.kind === "face") {
@@ -950,14 +954,17 @@ async function fillGasAt(
   const svg = await deps.tracer.trace(canvas);
   if (!svg) return false;
   // The mask canvas is `maskW × maskH` over the full viewport.
-  const rings = tracedSvgToWorldRings(
+  let rings = tracedSvgToWorldRings(
     svg,
     { ...config, pixelWidth: maskW, pixelHeight: maskH },
     deps.camera,
   );
+  const tile = getActiveTileRect();
+  if (tile) rings = wrapRingsToTile(rings, tile);
   if (rings.length === 0) return false;
   const fill = deps.renderer.getPalette().fillFor(color);
-  const world = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+  const raw = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+  const world = tile ? wrapPointToTile(raw, tile).wrapped : raw;
 
   if (!seed.empty) {
     const hit = deps.renderer.hitTest(world, scope);

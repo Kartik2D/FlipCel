@@ -76,6 +76,11 @@ export class FlipCelWheelPanel extends FloatingPanel {
     return false;
   }
 
+  /** The jog wheel stays a floating circle and never snaps into an edge dock. */
+  protected override canDockToWorkspace(): boolean {
+    return false;
+  }
+
   protected override getResizeMinWidth(): number {
     return this.docked ? super.getResizeMinWidth() : 240;
   }

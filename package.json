@@ -14,12 +14,14 @@
     "check:tweens": "node --import ./scripts/ts-resolve.mjs src/document/tweens.check.ts",
     "check:refit": "node --import ./scripts/ts-resolve.mjs src/editing/direct-select/refit.check.ts",
     "check:offset": "node --import ./scripts/ts-resolve.mjs src/geometry/offset.check.ts",
-    "check:fx": "node --import ./scripts/ts-resolve.mjs src/render/fx/params.check.ts"
+    "check:fx": "node --import ./scripts/ts-resolve.mjs src/render/fx/params.check.ts",
+    "check:tiling": "node --import ./scripts/ts-resolve.mjs src/geometry/tiling.check.ts",
+    "check:blender-import": "node --import ./scripts/ts-resolve.mjs src/import/blender-projection-import.check.ts",
+    "check:glb-import": "node --import ./scripts/ts-resolve.mjs src/import/glb-import.check.ts"
   },
   "dependencies": {
     "@visioncortex/vtracer": "^1.0.0-alpha.4",
     "esm-potrace-wasm": "^0.4.1",
-    "firebase": "^12.19.0",
     "lit": "^3.3.1",
     "reinvented-color-wheel": "^0.4.0"
   },

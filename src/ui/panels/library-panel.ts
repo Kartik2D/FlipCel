@@ -144,10 +144,6 @@ export class FlipCelLibraryPanel extends FloatingPanel {
     .library-actions {
       margin-top: 8px;
     }
-
-    .library-actions .row + .row {
-      margin-top: 8px;
-    }
   `;
 
   private emit(name: string, detail?: unknown) {
@@ -362,7 +358,7 @@ export class FlipCelLibraryPanel extends FloatingPanel {
           ${selected
             ? html`
                 <div class="library-actions">
-                  <div class="row">
+                  <div class="btn-group">
                     <blocky-button
                       flat
                       accent
@@ -377,8 +373,6 @@ export class FlipCelLibraryPanel extends FloatingPanel {
                       @click=${() => this.emit("symbol-edit", { id: selected.id })}
                       >Edit</blocky-button
                     >
-                  </div>
-                  <div class="row">
                     <blocky-button
                       flat
                       @click=${() => this.emit("symbol-duplicate", { id: selected.id })}

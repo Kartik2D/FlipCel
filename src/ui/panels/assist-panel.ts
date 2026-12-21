@@ -45,17 +45,6 @@ export class FlipCelAssistPanel extends FloatingPanel {
       --panel-width: 600px;
     }
 
-    .symmetry-modes {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 4px;
-    }
-
-    .symmetry-modes blocky-button {
-      min-width: 0;
-      width: 100%;
-    }
-
     .qs-slider-labels {
       display: flex;
       justify-content: space-between;
@@ -218,7 +207,7 @@ export class FlipCelAssistPanel extends FloatingPanel {
               }}
             />
           </div>
-          <div class="symmetry-modes">
+          <div class="btn-group">
             ${modes.map(
               (m) => html`
                 <blocky-button

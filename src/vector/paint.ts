@@ -8,7 +8,8 @@ import type { CanvasConfig, Point } from "../geometry/types";
 import type { Camera } from "../render/camera";
 import type { StageRenderer } from "../render/stage-renderer";
 import { getSymmetryGestureSource } from "../geometry/symmetry";
-import { symmetryStore } from "../state/index";
+import { wrapPointToTile, wrapRingsToTile } from "../geometry/tiling";
+import { getActiveTileRect, symmetryStore } from "../state/index";
 import { PaintMode, mulAffine, transformRing, type Affine, type Px, type Ring } from "./kernel";
 import { expandSymmetry, parseSvgRings, svgSize } from "./rings";
 
@@ -64,14 +65,20 @@ export function commitPaint(
   hex: string,
   insideAt: Px | null,
 ): boolean {
-  const expanded = withSymmetry(rings);
+  let expanded = withSymmetry(rings);
+  const tile = getActiveTileRect();
+  let clipAt = insideAt;
+  if (tile) {
+    expanded = wrapRingsToTile(expanded, tile);
+    clipAt = insideAt ? wrapPointToTile(insideAt, tile).wrapped : null;
+  }
   if (expanded.length === 0) return false;
   if (mode === "subtract") return renderer.erase(expanded);
   const fill = renderer.getPalette().fillFor(hex);
   if (mode === "behind") return renderer.paintBehind(expanded, fill);
   if (mode === "inside") {
-    if (!insideAt) return renderer.paintBehind(expanded, fill);
-    return renderer.paintInside(expanded, fill, insideAt);
+    if (!clipAt) return renderer.paintBehind(expanded, fill);
+    return renderer.paintInside(expanded, fill, clipAt);
   }
   return renderer.paint(expanded, fill, PaintMode.Over);
 }

@@ -10,6 +10,7 @@ import {
 import { timelineStore } from "../../document/document";
 import {
   editContextStore,
+  tileModeStore,
   type EditContextState,
 } from "../../state/document-ui";
 import { FloatingPanel } from "../primitives/floating-panel";
@@ -46,6 +47,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
   private dockColor = new StoreController(this, colorStore);
   private tool = new StoreController(this, toolStore);
   private timeline = new StoreController(this, timelineStore);
+  private tileMode = new StoreController(this, tileModeStore);
   private realTimeLock = new StoreController(this, realTimeLockStore);
   @state() private editContext: EditContextState = { path: [], inPlace: false };
   private unsubEditContext: (() => void) | null = null;
@@ -150,37 +152,17 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
       : 16;
 
+    const bar = this.renderRoot.querySelector<HTMLElement>(".topbar-masonry");
     if (!this.docked) {
-      const bar = this.renderRoot.querySelector<HTMLElement>(".bar");
-      const block = this.renderRoot.querySelector<HTMLElement>(".block");
-      if (bar) {
-        return Math.ceil(bar.scrollWidth + padX);
-      }
-      if (block) {
-        return Math.ceil(block.getBoundingClientRect().width);
-      }
+      if (bar) return Math.ceil(bar.scrollWidth + padX);
       return super.measureContentMinWidth();
     }
 
-    const side = this.getAttribute("dock-side");
-    if (side === "left" || side === "right") {
-      const verticalEl = this.renderRoot.querySelector<HTMLElement>(".topbar-docked-vertical");
-      if (!verticalEl) return super.measureContentMinWidth();
-      const brandW =
-        verticalEl.querySelector<HTMLElement>(".topbar-brand")?.getBoundingClientRect().width ?? 54;
-      const btnW = 56;
-      return Math.ceil(Math.max(brandW + 16, btnW) + padX);
-    }
-
-    // Horizontal dock wraps below 720px, so min width is widest row/group + padding.
-    const leftEl = this.renderRoot.querySelector<HTMLElement>(".topbar-left");
-    const centerEl = this.renderRoot.querySelector<HTMLElement>(".topbar-playback");
-    const rightEl = this.renderRoot.querySelector<HTMLElement>(".dock-group-panels");
-    const leftW = leftEl?.scrollWidth ?? 0;
-    const centerW = centerEl?.scrollWidth ?? 0;
-    const rightW = rightEl?.scrollWidth ?? 0;
-    const needed = Math.max(leftW + rightW + 8, centerW) + padX;
-    return Math.ceil(Math.max(160, needed));
+    let widest = 0;
+    bar?.querySelectorAll<HTMLElement>(":scope > .panel-group").forEach((group) => {
+      widest = Math.max(widest, group.scrollWidth);
+    });
+    return Math.ceil(Math.max(widest, 96) + padX);
   }
 
   protected override _isWhitespaceTarget(e: PointerEvent): boolean {
@@ -283,91 +265,61 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       height: 100%;
       overflow: auto;
       display: flex;
-      align-items: flex-start;
-      justify-content: center;
-      container-type: inline-size;
+      align-items: stretch;
+      justify-content: stretch;
     }
 
-    :host([docked]) .bar {
+    :host([docked]) .topbar-masonry {
+      flex: 1 1 auto;
       width: 100%;
-      height: auto;
-      min-height: var(--flipcel-dock-row-h);
-      max-height: none;
-      margin: auto 0;
-      justify-content: center;
-    }
-
-    :host([docked]) .dock-group-panels {
-      flex: 0 1 auto;
-      flex-wrap: wrap;
-      justify-content: center;
-      height: auto;
-      min-height: var(--flipcel-dock-row-h, 40px);
+      justify-content: space-between;
     }
 
     :host([docked]) .dock-btn {
       height: var(--flipcel-dock-control);
     }
 
-    .topbar-docked-grid {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr;
-      align-items: center;
-      width: 100%;
-      gap: 8px;
-      min-height: var(--flipcel-dock-row-h);
-      box-sizing: border-box;
-    }
-
-    @container (max-width: 720px) {
-      .topbar-docked-grid {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 6px 8px;
-      }
-
-      .topbar-center {
-        order: 3;
-        flex: 1 1 100%;
-      }
-    }
-
-    .topbar-left {
-      justify-self: start;
+    .topbar-masonry {
       display: flex;
+      flex-direction: row;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
-      height: 100%;
+      gap: var(--flipcel-space-2, 8px);
+      width: 100%;
       min-width: 0;
+    }
+
+    :host(:not([docked])) .topbar-masonry {
+      width: auto;
+    }
+
+    .topbar-masonry > .panel-group {
+      width: max-content;
+      max-width: 100%;
+      flex: 0 0 auto;
     }
 
     .topbar-left-group,
+    .topbar-playback,
     .dock-group-panels,
-    .topbar-playback {
-      box-sizing: border-box;
-      border-radius: var(--flipcel-content-radius, 6px);
-      background: var(
-        --flipcel-panel-inset-bg,
-        color-mix(
-          in srgb,
-          var(--flipcel-panel-depth, #d4d4d4) 45%,
-          var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
-        )
-      );
-      color: var(--flipcel-text-secondary, #333333);
+    .dock-group-left {
+      flex-wrap: nowrap;
+    }
+
+    .topbar-left-group,
+    .topbar-playback,
+    .dock-group-panels {
+      align-items: center;
+      min-height: var(--flipcel-dock-row-h, 56px);
     }
 
     .topbar-left-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      height: auto;
-      min-height: var(--flipcel-dock-row-h, 56px);
-      padding: var(--flipcel-space-2, 8px);
-      flex: 0 0 auto;
-      min-width: 0;
+      justify-content: flex-start;
+    }
+
+    .topbar-playback,
+    .dock-group-panels {
+      justify-content: center;
     }
 
     .topbar-brand {
@@ -385,47 +337,6 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
     .topbar-brand:active {
       cursor: grabbing;
-    }
-
-    .topbar-brand-vertical {
-      align-self: flex-start;
-      text-align: left;
-      padding: 2px;
-    }
-
-    .dock-group-left {
-      display: inline-flex;
-      flex: 0 0 auto;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .topbar-center {
-      justify-self: center;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 0;
-    }
-
-    .topbar-right {
-      justify-self: end;
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      height: 100%;
-      min-width: 0;
-    }
-
-    .topbar-playback {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      flex: 0 0 auto;
-      min-width: 0;
-      height: auto;
-      min-height: var(--flipcel-dock-row-h, 56px);
-      padding: var(--flipcel-space-2, 8px);
     }
 
     .playback-fps-group {
@@ -503,56 +414,6 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     .pb-btn.on {
       background: var(--flipcel-accent, #4a6fb5);
       color: var(--flipcel-accent-contrast, #ffffff);
-    }
-
-    .topbar-docked-vertical {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      width: 100%;
-      gap: 8px;
-    }
-
-    .topbar-docked-vertical .topbar-left-group {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      width: 100%;
-      height: auto;
-      padding: var(--flipcel-space-2, 8px);
-      gap: 6px;
-    }
-
-    .topbar-docked-vertical .dock-group-left {
-      flex-wrap: wrap;
-      width: 100%;
-      justify-content: flex-start;
-    }
-
-    .topbar-docked-vertical .topbar-playback {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      width: 100%;
-      height: auto;
-      padding: var(--flipcel-space-2, 8px);
-      gap: 6px;
-    }
-
-    .topbar-docked-vertical .fps-field input,
-    .topbar-docked-vertical .duration-input {
-      width: 34px;
-    }
-
-    .topbar-docked-vertical .topbar-grip {
-      width: 100%;
-      height: auto;
-      padding: 4px 0;
-    }
-
-    .topbar-docked-vertical .topbar-drag-pill {
-      width: 22px;
-      height: 6px;
     }
 
     .dock-icons {
@@ -673,6 +534,32 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       padding: 0 6px;
     }
 
+    .crumb-tile[aria-pressed="true"] {
+      background: var(--flipcel-accent, #4a6fb5);
+      color: var(--flipcel-accent-contrast, #ffffff);
+    }
+
+    .tile-size {
+      width: 48px;
+      height: 22px;
+      margin: 0 2px;
+      padding: 0 4px;
+      box-sizing: border-box;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 6px);
+      background: var(--flipcel-panel-depth, #070707);
+      color: var(--flipcel-text-primary, #f0f0f0);
+      font: inherit;
+      font-size: var(--flipcel-block-font-size, 11px);
+      font-weight: 600;
+      text-align: center;
+    }
+
+    .tile-size:focus {
+      outline: none;
+      box-shadow: 0 0 0 2px var(--panel-accent-muted, rgba(74, 111, 181, 0.35));
+    }
+
     .face {
       /* Visible so entering buttons can overshoot outside the bar. */
       overflow: visible;
@@ -692,24 +579,6 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       min-height: var(--flipcel-dock-row-h);
       max-height: none;
       box-sizing: border-box;
-    }
-
-    .dock-group {
-      display: flex;
-      flex-direction: row;
-      flex-wrap: nowrap;
-      align-items: stretch;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .dock-group-panels {
-      /* Keep panel buttons at their intrinsic width (no crush / overlap). */
-      flex: 0 0 auto;
-      height: auto;
-      min-height: var(--flipcel-dock-row-h, 56px);
-      padding: var(--flipcel-space-2, 8px);
-      align-items: center;
     }
 
     .dock-btn {
@@ -997,6 +866,13 @@ export class FlipCelTopBarPanel extends FloatingPanel {
   private async runDockResizeAnimation(panelId: string, mutate: () => void) {
     if (this.skipNextDockMotion) {
       mutate();
+      return;
+    }
+
+    if (this.docked) {
+      mutate();
+      await this.updateComplete;
+      dockManager.syncDom();
       return;
     }
 
@@ -1456,7 +1332,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     const currentToolName = getTool(this.tool.value)?.name ?? "Tools";
     const entering = new Set(this.enteringPanelIds);
     return html`
-      <div class="dock-group dock-group-panels">
+      <div class="panel-group dock-group-panels btn-group-wrap">
         ${panelTriggers.map((panel) =>
           this.renderPanelButton(panel, entering, currentToolName),
         )}
@@ -1506,6 +1382,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
                 </button>
               `;
             })}
+            ${this.renderTileControls()}
             <button
               type="button"
               class="crumb crumb-exit"
@@ -1522,6 +1399,68 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     `;
   }
 
+  private renderTileControls() {
+    const tile = this.tileMode.value;
+    const stopKeys = (e: KeyboardEvent) => e.stopPropagation();
+    const emitSize = (width: number, height: number) => {
+      if (Number.isFinite(width) && Number.isFinite(height)) {
+        this.emit("tile-mode-size", { width, height });
+      }
+    };
+    return html`
+      <button
+        type="button"
+        class="crumb crumb-tile"
+        data-interactive
+        aria-pressed=${tile.enabled ? "true" : "false"}
+        title="Repeat this symbol across the view"
+        @click=${() => this.emit("tile-mode-toggle")}
+      >
+        Tile
+      </button>
+      ${tile.enabled
+        ? html`
+            <input
+              class="tile-size"
+              type="number"
+              min="16"
+              max="8192"
+              aria-label="Tile width"
+              data-interactive
+              .value=${String(Math.round(tile.rect.width))}
+              @keydown=${stopKeys}
+              @change=${(e: Event) => {
+                emitSize(Number((e.target as HTMLInputElement).value), tile.rect.height);
+              }}
+            />
+            <span class="crumb-sep" aria-hidden="true">×</span>
+            <input
+              class="tile-size"
+              type="number"
+              min="16"
+              max="8192"
+              aria-label="Tile height"
+              data-interactive
+              .value=${String(Math.round(tile.rect.height))}
+              @keydown=${stopKeys}
+              @change=${(e: Event) => {
+                emitSize(tile.rect.width, Number((e.target as HTMLInputElement).value));
+              }}
+            />
+            <button
+              type="button"
+              class="crumb"
+              data-interactive
+              title="Crop the tile to the symbol artwork"
+              @click=${() => this.emit("tile-mode-auto")}
+            >
+              Auto
+            </button>
+          `
+        : nothing}
+    `;
+  }
+
   private emit(name: string, detail?: unknown) {
     this.dispatchEvent(
       new CustomEvent(name, { detail, bubbles: true, composed: true }),
@@ -1532,7 +1471,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     void this.realTimeLock.value;
     const t = this.timeline.value;
     return html`
-      <div class="topbar-playback" data-interactive>
+      <div class="panel-group topbar-playback btn-group-wrap" data-interactive>
         <span class="playback-fps-group">
           <span class="fps-field">
             fps
@@ -1591,84 +1530,36 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     const centerTriggers = panelTriggers.filter((p) => !LEFT_PANEL_ID_SET.has(p.id));
     const entering = new Set(this.enteringPanelIds);
     const currentToolName = getTool(this.tool.value)?.name ?? "Tools";
-
-    const renderLeftGroup = (vertical = false, draggable = false) => html`
-      <div class="topbar-left-group">
-        <span
-          class="topbar-brand ${vertical ? "topbar-brand-vertical" : ""}"
-          ?data-drag-handle=${draggable}
-          title=${draggable ? "Drag to move or dock" : "Drag to undock or move"}
-        >FlipCel</span>
-        ${leftTriggers.length > 0
-          ? html`<div class="dock-group dock-group-left">
-              ${leftTriggers.map((panel) =>
-                this.renderPanelButton(panel, entering, currentToolName),
-              )}
-            </div>`
-          : nothing}
-      </div>
-    `;
-
-    if (this.docked) {
-      const side = this.getAttribute("dock-side") ?? "top";
-      const vertical = side === "left" || side === "right";
-      return html`
-        <div
-          class="block dock-icons"
-          @pointerdown=${(e: PointerEvent) => this.onTopBarDockedPullDown(e)}
-        >
-          <div class="face">
-            ${vertical
-              ? html`
-                  <div class="topbar-docked-vertical">
-                    <span class="topbar-grip" title="Drag to undock or move">
-                      <span class="topbar-drag-pill" aria-hidden="true"></span>
-                    </span>
-                    ${renderLeftGroup(true, false)}
-                    ${this.renderPlaybackControls()}
-                    ${centerTriggers.length > 0
-                      ? this.renderPanelGroup(centerTriggers)
-                      : nothing}
-                  </div>
-                `
-              : html`
-                  <div class="topbar-docked-grid">
-                    <div class="topbar-left">
-                      <span class="topbar-grip" title="Drag to undock or move">
-                        <span class="topbar-drag-pill" aria-hidden="true"></span>
-                      </span>
-                      ${renderLeftGroup(false, false)}
-                    </div>
-                    <div class="topbar-center">
-                      ${this.renderPlaybackControls()}
-                    </div>
-                    <div class="topbar-right">
-                      <div class="bar">
-                        ${centerTriggers.length > 0
-                          ? this.renderPanelGroup(centerTriggers)
-                          : nothing}
-                      </div>
-                    </div>
-                  </div>
-                `}
-          </div>
-        </div>
-        ${this.renderContextCrumbs()}
-      `;
-    }
+    const floating = !this.docked;
 
     return html`
-      <div class="block dock-icons">
+      <div
+        class="block dock-icons"
+        @pointerdown=${(e: PointerEvent) => this.onTopBarDockedPullDown(e)}
+      >
         <div class="face">
-          <div class="bar">
-            <span
-              class="topbar-grip"
-              data-drag-handle
-              title="Drag to move or dock"
-            >
-              <span class="topbar-drag-pill" aria-hidden="true"></span>
-            </span>
-            ${renderLeftGroup(false, true)}
+          <div class="topbar-masonry">
+            <div class="panel-group topbar-left-group btn-group-wrap">
+              <span
+                class="topbar-grip"
+                ?data-drag-handle=${floating}
+                title=${floating ? "Drag to move or dock" : "Drag to undock or move"}
+              >
+                <span class="topbar-drag-pill" aria-hidden="true"></span>
+              </span>
+              <span
+                class="topbar-brand"
+                ?data-drag-handle=${floating}
+                title=${floating ? "Drag to move or dock" : "Drag to undock or move"}
+              >FlipCel</span>
+              ${leftTriggers.length > 0
+                ? html`<div class="btn-group-wrap dock-group-left">
+                    ${leftTriggers.map((panel) =>
+                      this.renderPanelButton(panel, entering, currentToolName),
+                    )}
+                  </div>`
+                : nothing}
+            </div>
             ${this.renderPlaybackControls()}
             ${centerTriggers.length > 0
               ? this.renderPanelGroup(centerTriggers)

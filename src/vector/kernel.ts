@@ -592,3 +592,19 @@ export class VectorLayer {
     return faces;
   }
 }
+
+const silhouetteCache = new WeakMap<VectorLayer, { digest: bigint; rings: Ring[] }>();
+
+/** Painted area as closed rings: overlapping faces merged, shared edges gone. */
+export function silhouetteRings(art: VectorLayer): Ring[] {
+  const digest = art.digest();
+  const hit = silhouetteCache.get(art);
+  if (hit && hit.digest === digest) return hit.rings;
+  let rings: Ring[] = [];
+  for (const region of art.regions()) {
+    if (region.fill === EMPTY_FILL || region.rings.length === 0) continue;
+    rings = rings.length === 0 ? region.rings : regionOpRings(rings, region.rings, BoolOp.Union);
+  }
+  silhouetteCache.set(art, { digest, rings });
+  return rings;
+}

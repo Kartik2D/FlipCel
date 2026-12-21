@@ -1,5 +1,6 @@
 import { LitElement, html, css, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
+import { insetSurfaceCss } from "./layout-styles";
 
 // ============================================================
 // Panel Section (shaded inset group inside panel windows)
@@ -18,18 +19,7 @@ export class FlipCelPanelSection extends LitElement {
       display: block;
       width: 100%;
       min-width: 0;
-      box-sizing: border-box;
-      border-radius: var(--flipcel-content-radius);
-      background: var(
-        --flipcel-panel-inset-bg,
-        color-mix(
-          in srgb,
-          var(--flipcel-panel-depth, #d4d4d4) 45%,
-          var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
-        )
-      );
-      padding: var(--flipcel-space-2, 8px);
-      color: var(--flipcel-text-secondary, #333333);
+      ${insetSurfaceCss}
     }
 
     :host([grow]) {

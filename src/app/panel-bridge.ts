@@ -77,8 +77,8 @@ export type PanelBridgeDeps = {
   onExportSvgOpen: (anchor: HTMLElement) => void;
   onExportGodotOpen: (anchor: HTMLElement) => void;
   onImportImageOpen: (anchor: HTMLElement) => void;
-  onGenerateImageOpen: (anchor: HTMLElement) => void;
   onImportSvgOpen: (anchor: HTMLElement) => void;
+  onImportGlbOpen: (anchor: HTMLElement) => void;
   onDocSave: () => void;
   onDocOpen: () => void | Promise<void>;
   onDocNew: () => void;
@@ -179,6 +179,9 @@ export type PanelBridgeDeps = {
   onSymbolDuplicate: (id: string) => void;
   onSymbolDelete: (id: string) => void;
   onExitSymbolTo: (depth: number) => void;
+  onTileModeToggle: () => void;
+  onTileModeSize: (width: number, height: number) => void;
+  onTileModeAuto: () => void;
   onFunctionInvoke: (id: string) => void;
   onFunctionDragStart: (id: string) => void;
   onFunctionDragMove: (id: string, dx: number, dy: number) => void;
@@ -277,6 +280,12 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   topBarPanel.addEventListener("context-exit-to", (e: Event) => {
     deps.onExitSymbolTo((e as CustomEvent<number>).detail);
   });
+  topBarPanel.addEventListener("tile-mode-toggle", () => deps.onTileModeToggle());
+  topBarPanel.addEventListener("tile-mode-size", (e: Event) => {
+    const { width, height } = (e as CustomEvent<{ width: number; height: number }>).detail;
+    deps.onTileModeSize(width, height);
+  });
+  topBarPanel.addEventListener("tile-mode-auto", () => deps.onTileModeAuto());
   topBarPanel.addEventListener("zoom-reset", () => deps.onDockZoomReset());
   topBarPanel.addEventListener("mode-cycle", () => deps.onModeCycle());
   topBarPanel.addEventListener("play-toggle", () => deps.onPlayToggle());
@@ -304,11 +313,11 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   filePanel.addEventListener("import-image-open", (e: Event) => {
     deps.onImportImageOpen((e as CustomEvent<HTMLElement>).detail);
   });
-  filePanel.addEventListener("generate-image-open", (e: Event) => {
-    deps.onGenerateImageOpen((e as CustomEvent<HTMLElement>).detail);
-  });
   filePanel.addEventListener("import-svg-open", (e: Event) => {
     deps.onImportSvgOpen((e as CustomEvent<HTMLElement>).detail);
+  });
+  filePanel.addEventListener("import-glb-open", (e: Event) => {
+    deps.onImportGlbOpen((e as CustomEvent<HTMLElement>).detail);
   });
   filePanel.addEventListener("doc-save", () => deps.onDocSave());
   filePanel.addEventListener("doc-open", () => void deps.onDocOpen());

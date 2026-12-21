@@ -85,6 +85,7 @@ export function convertSelectionToSymbol(services: SymbolActionServices): string
       inst.matrix[5] -= origin.y;
     }
     const source = layers.find((l) => l.id === layerId);
+    const fx = documentManager.getLayerFx(layerId);
     const symbolKind = source?.kind === "symbol" && instances.length === 1 && merged.isEmpty();
     const json = encodeLayerContent(merged, symbolKind ? [] : instances);
     const symbolJson = symbolKind
@@ -99,6 +100,7 @@ export function convertSelectionToSymbol(services: SymbolActionServices): string
       locked: false,
       kind: symbolKind ? "symbol" : "vector",
       ...(symbolId ? { symbolId } : {}),
+      ...(fx.length > 0 ? { fx } : {}),
       keyframes: [
         {
           frameIndex: 0,
