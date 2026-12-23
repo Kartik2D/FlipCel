@@ -330,6 +330,16 @@ export class StageRenderer {
   private tileScratch: HTMLCanvasElement | null = null;
   private tileScratchCtx: CanvasRenderingContext2D | null = null;
   private glVector = new GlVectorRenderer();
+  /** When true, reuse a transformed viewport snapshot while the camera moves. */
+  private deferCameraRaster = false;
+  private cameraTransformActive = false;
+  private deferredCrispPending = false;
+  private lastCrispView: Affine | null = null;
+  private lastCrispWidth = 0;
+  private lastCrispHeight = 0;
+  private cameraSnapshotCanvas: HTMLCanvasElement | null = null;
+  private cameraSnapshotCtx: CanvasRenderingContext2D | null = null;
+  private cameraSnapshotView: Affine | null = null;
 
   constructor(canvas: HTMLCanvasElement, config: CanvasConfig) {
     this.canvas = canvas;
@@ -482,12 +492,63 @@ export class StageRenderer {
     return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   }
 
+  setDeferCameraRaster(enabled: boolean): void {
+    if (this.deferCameraRaster === enabled) return;
+    this.deferCameraRaster = enabled;
+    if (!enabled) {
+      this.cameraSnapshotView = null;
+      if (this.deferredCrispPending) {
+        this.deferredCrispPending = false;
+        scheduler.invalidate(Surface.PAPER);
+      }
+    }
+  }
+
+  setCameraTransformActive(active: boolean): void {
+    if (this.cameraTransformActive === active) return;
+    this.cameraTransformActive = active;
+    if (!active) {
+      this.cameraSnapshotView = null;
+      if (this.deferredCrispPending) {
+        this.deferredCrispPending = false;
+        scheduler.invalidate(Surface.PAPER);
+      }
+    }
+  }
+
+  private invalidateCameraSnapshot(): void {
+    this.cameraSnapshotView = null;
+    this.lastCrispView = null;
+  }
+
+  private captureCameraSnapshot(view: Affine): void {
+    if (typeof document === "undefined") return;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    if (w <= 0 || h <= 0) return;
+    if (!this.cameraSnapshotCanvas) {
+      this.cameraSnapshotCanvas = document.createElement("canvas");
+      this.cameraSnapshotCtx = this.cameraSnapshotCanvas.getContext("2d");
+    }
+    if (!this.cameraSnapshotCtx) return;
+    if (this.cameraSnapshotCanvas.width !== w || this.cameraSnapshotCanvas.height !== h) {
+      this.cameraSnapshotCanvas.width = w;
+      this.cameraSnapshotCanvas.height = h;
+    } else {
+      this.cameraSnapshotCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.cameraSnapshotCtx.clearRect(0, 0, w, h);
+    }
+    this.cameraSnapshotCtx.setTransform(1, 0, 0, 1, 0, 0);
+    this.cameraSnapshotCtx.drawImage(this.canvas, 0, 0);
+    this.cameraSnapshotView = [...view] as Affine;
+  }
+
   applyCamera(): void {
-    this.requestRender();
+    scheduler.invalidate(Surface.PAPER);
   }
 
   updateView(): void {
-    this.requestRender();
+    scheduler.invalidate(Surface.PAPER);
   }
 
   /** Symbol content changed: drop parsed templates. */
@@ -503,6 +564,7 @@ export class StageRenderer {
     this.canvas.height = Math.max(1, Math.round(this.config.viewportHeight * dpr));
     this.canvas.style.width = `${this.config.viewportWidth}px`;
     this.canvas.style.height = `${this.config.viewportHeight}px`;
+    this.invalidateCameraSnapshot();
   }
 
   screenToWorld(x: number, y: number): Px {
@@ -1891,6 +1953,7 @@ export class StageRenderer {
 
   /** Mark the paper surface dirty; the scheduler calls `render()` once next frame. */
   requestRender(): void {
+    this.invalidateCameraSnapshot();
     scheduler.invalidate(Surface.PAPER);
   }
 
@@ -1898,11 +1961,41 @@ export class StageRenderer {
   render(): void {
     const ctx = this.ctx;
     const dpr = window.devicePixelRatio || 1;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     const cam = this.cameraMatrix();
     const view: Affine = mulAffine([dpr, 0, 0, dpr, 0, 0], cam);
+
+    if (this.deferCameraRaster && this.cameraTransformActive) {
+      if (
+        !this.cameraSnapshotView &&
+        this.lastCrispView &&
+        this.lastCrispWidth === this.canvas.width &&
+        this.lastCrispHeight === this.canvas.height
+      ) {
+        this.captureCameraSnapshot(this.lastCrispView);
+      }
+      if (this.cameraSnapshotView && this.cameraSnapshotCanvas) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        const delta = mulAffine(view, invertAffine(this.cameraSnapshotView));
+        ctx.setTransform(delta[0], delta[1], delta[2], delta[3], delta[4], delta[5]);
+        ctx.drawImage(this.cameraSnapshotCanvas, 0, 0);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.deferredCrispPending = true;
+        this.onAfterRender?.();
+        return;
+      }
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.drawScene(ctx, view);
+    this.lastCrispView = [...view] as Affine;
+    this.lastCrispWidth = this.canvas.width;
+    this.lastCrispHeight = this.canvas.height;
+    this.deferredCrispPending = false;
+    if (this.deferCameraRaster && this.cameraTransformActive) {
+      this.captureCameraSnapshot(view);
+    }
     this.onAfterRender?.();
   }
 

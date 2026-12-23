@@ -4,6 +4,7 @@ import {
   themeModeStore,
   wheelFrictionStore,
   wheelDirectionStore,
+  deferCameraRasterStore,
   THEME_OPTIONS,
   THEMES,
   WHEEL_FRICTION_OPTIONS,
@@ -22,6 +23,7 @@ export class FlipCelUniversalPanel extends FloatingPanel {
   private themeMode = new StoreController(this, themeModeStore);
   private wheelFriction = new StoreController(this, wheelFrictionStore);
   private wheelDirection = new StoreController(this, wheelDirectionStore);
+  private deferCameraRaster = new StoreController(this, deferCameraRasterStore);
 
   static styles = css`
     ${FloatingPanel.styles}
@@ -115,6 +117,21 @@ export class FlipCelUniversalPanel extends FloatingPanel {
                   @click=${() => this.emit("reset-all-settings")}
                   >All settings</blocky-button
                 >
+              </div>
+            </flipcel-panel-section>
+
+            <flipcel-panel-section title="Rendering" data-interactive>
+              <div class="toggle">
+                <span>Rasterize after camera move</span>
+                <input
+                  type="checkbox"
+                  .checked=${this.deferCameraRaster.value}
+                  @change=${(e: Event) => {
+                    this.deferCameraRaster.set(
+                      (e.target as HTMLInputElement).checked,
+                    );
+                  }}
+                />
               </div>
             </flipcel-panel-section>
 

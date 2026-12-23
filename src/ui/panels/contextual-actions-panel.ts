@@ -3,11 +3,8 @@ import { customElement, property } from "lit/decorators.js";
 import type { ContextualActionMenuItem } from "../../editing/contextual-actions";
 
 // ============================================================
-// Functions Panel (appears on selection)
+// Functions Panel (appears on selection / 3D Stamp)
 // ============================================================
-
-/** Drags that set a single amount (distance only), as opposed to placing something. */
-const INTENSITY_DRAGS = new Set(["simplify"]);
 
 @customElement("flipcel-functions-panel")
 export class FlipCelFunctionsPanel extends LitElement {
@@ -101,6 +98,11 @@ export class FlipCelFunctionsPanel extends LitElement {
 
     .fn-btn:hover {
       background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
+    }
+
+    .fn-btn.active {
+      background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
+      color: var(--flipcel-accent, #3b62c7);
     }
 
     .fn-btn.negative { color: var(--flipcel-negative, #af5b5b); }
@@ -272,13 +274,12 @@ export class FlipCelFunctionsPanel extends LitElement {
             (fn) => html`
               <button
                 type="button"
-                class="fn-btn ${fn.negative ? "negative" : ""} ${fn.draggable ? "draggable" : ""}"
+                class="fn-btn ${fn.negative ? "negative" : ""} ${fn.draggable ? "draggable" : ""} ${fn.active ? "active" : ""}"
                 title=${fn.draggable
-                  ? INTENSITY_DRAGS.has(fn.id)
-                    ? `${fn.name} (drag for intensity)`
-                    : `${fn.name} (drag to place)`
+                  ? `${fn.name} (${fn.dragHintTitle ?? (fn.dragAxis === "1d" ? "drag to adjust" : "drag to place")})`
                   : fn.name}
                 aria-label=${fn.name}
+                aria-pressed=${fn.active ? "true" : "false"}
                 @pointerdown=${(e: PointerEvent) => this.onFunctionPointerDown(fn, e)}
                 @pointermove=${(e: PointerEvent) => this.onFunctionPointerMove(fn, e)}
                 @pointerup=${(e: PointerEvent) => this.onFunctionPointerUp(fn, e)}
@@ -288,7 +289,7 @@ export class FlipCelFunctionsPanel extends LitElement {
                 <span>${fn.name}</span>
                 ${fn.draggable
                   ? html`<span class="fn-drag-hint" aria-hidden="true">${
-                      INTENSITY_DRAGS.has(fn.id) ? "↔" : "↔↕"
+                      fn.dragAxis === "1d" ? "↔" : "↔↕"
                     }</span>`
                   : nothing}
               </button>

@@ -33,7 +33,7 @@ import { SelectionController } from "../editing/object-select";
 import { DirectSelectController } from "../editing/direct-select";
 import { CreatePointsController } from "../editing/create-points";
 import { ArtisticTextController } from "../editing/artistic-text";
-import { Stamp3dController } from "../editing/stamp-3d";
+import { Stamp3dController, type Stamp3dMenuDragKind } from "../editing/stamp-3d";
 import { MagicMoveController } from "../editing/magic-move";
 import { MagicMorphController } from "../editing/magic-morph";
 import { HistoryManager } from "../document/history";
@@ -123,6 +123,7 @@ import {
   THEMES,
   generateLayerId,
   brushSizeIndicatorStore,
+  deferCameraRasterStore,
   pixelResScaleStore,
   paintSizeScale,
   type ThemeMode,
@@ -165,7 +166,11 @@ import {
 } from "../import/blender-projection-import";
 import type { BlenderImportDetail } from "../ui/panels/blender-import-popup";
 import { isGlbFile } from "../import/glb-import";
-import { importGlbBuffer } from "../tools/stamp-3d-library";
+import {
+  importGlbBuffer,
+  stamp3dLibraryStore,
+  stamp3dSessionStore,
+} from "../tools/stamp-3d-library";
 import { documentNameStore } from "../state/document-ui";
 import { assetCache, isAudioFile, putAsset } from "../document/assets";
 import { AudioPlayback } from "../audio/audio-playback";
@@ -636,6 +641,26 @@ class App {
     this.toolSettingsPanel.addEventListener("stamp-3d-commit-anim", () => {
       void this.stamp3dController.stampAnimation();
     });
+    this.toolSettingsPanel.addEventListener("stamp-3d-reset", () => {
+      this.stamp3dController.resetViewAndPosition();
+      this.functionsPanelDismissed = false;
+      requestAnimationFrame(() => this.updateFunctionsPanel());
+    });
+    stamp3dLibraryStore.subscribe(() => {
+      if (toolStore.get() === "stamp-3d") {
+        this.functionsPanelDismissed = false;
+        requestAnimationFrame(() => this.updateFunctionsPanel());
+      }
+    });
+    let lastStamp3dDragMode = stamp3dSessionStore.get().dragMode;
+    stamp3dSessionStore.subscribe((session) => {
+      if (session.dragMode !== lastStamp3dDragMode) {
+        lastStamp3dDragMode = session.dragMode;
+        if (toolStore.get() === "stamp-3d") {
+          requestAnimationFrame(() => this.updateFunctionsPanel());
+        }
+      }
+    });
     window.addEventListener("keydown", (e: KeyboardEvent) => {
       if (toolStore.get() !== "stamp-3d") return;
       if (e.key !== "Enter" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return;
@@ -802,11 +827,19 @@ class App {
       this.onCameraZoom(d.factor, d.x, d.y),
     );
     bus.on(Events.CAMERA_ROTATE, (d: { delta: number; x: number; y: number }) => this.onCameraRotate(d.delta, d.x, d.y));
+    bus.on(Events.PAN_GESTURE_START, () => {
+      this.syncCameraTransformState();
+    });
+    bus.on(Events.PAN_GESTURE_END, () => {
+      this.syncCameraTransformState();
+    });
     bus.on(Events.PINCH_GESTURE_START, () => {
       this.cancelRotationSnapAnimation();
+      this.syncCameraTransformState();
     });
     bus.on(Events.PINCH_GESTURE_END, () => {
       this.maybeSnapRotationToZero();
+      this.syncCameraTransformState();
     });
     bus.on(Events.TOOL_CHANGE, (tool: ToolId) => this.onInputToolChange(tool));
     bus.on(Events.MODIFIERS_CHANGE, (m: Modifiers) => this.onModifiersChange(m));
@@ -1093,6 +1126,17 @@ class App {
     scheduler.invalidate(Surface.ALL);
   }
 
+  private isCameraGestureActive(): boolean {
+    const state = this.inputManager.getGestureState();
+    return state === "panning" || state === "pinching" || this.rotationSnapRaf !== null;
+  }
+
+  private syncCameraTransformState(cameraMoved = false): void {
+    this.renderer.setCameraTransformActive(
+      cameraMoved || this.camera.isMoving() || this.isCameraGestureActive(),
+    );
+  }
+
   /**
    * Per-frame work that is not a paint: camera easing and playback stepping.
    * Registered with the scheduler, which only ticks while this returns true
@@ -1102,6 +1146,7 @@ class App {
     scheduler.onFrame((dt, nowMs) => {
       this.stepPlayback(nowMs);
       const cameraMoved = this.camera.stepLerp(dt);
+      this.syncCameraTransformState(cameraMoved);
       if (cameraMoved) this.cameraChanged();
       return cameraMoved || this.documentManager.isPlaying();
     });
@@ -1155,6 +1200,9 @@ class App {
 
     brushSizeIndicatorStore.subscribeImmediate((enabled) => {
       this.feedbackLayer.setBrushSizeIndicatorEnabled(enabled);
+    });
+    deferCameraRasterStore.subscribeImmediate((enabled) => {
+      this.renderer.setDeferCameraRaster(enabled);
     });
     pixelResScaleStore.subscribe((scale) => {
       this.onPixelResChange(scale);
@@ -1287,15 +1335,14 @@ class App {
 
       this.camera.rotateAt(step, cx, cy);
       this.camera.syncPresentPanRotationFromTarget();
-      // Present pose was mutated directly (bypassing stepLerp), so the frame
-      // loop won't detect motion on its own.
-      this.cameraChanged();
-
       if (t < 1) {
+        this.syncCameraTransformState(true);
+        this.cameraChanged();
         this.rotationSnapRaf = requestAnimationFrame(tick);
       } else {
         this.rotationSnapRaf = null;
         this.camera.syncPresentPanRotationFromTarget();
+        this.syncCameraTransformState(false);
         this.cameraChanged();
       }
     };
@@ -1399,6 +1446,8 @@ class App {
     this.feedbackLayer.setCursor(point);
     if (toolStore.get() === "create-points" && this.createPointsController.hasDraft()) {
       this.createPointsController.handleHover(point);
+    } else if (toolStore.get() === "stamp-3d") {
+      this.uiCanvas.style.cursor = this.stamp3dController.handleHover(point);
     }
   }
 
@@ -1423,6 +1472,12 @@ class App {
       void this.artisticTextController.flushOrClear();
     }
     this.stamp3dController.setActive(tool === "stamp-3d");
+    if (tool === "stamp-3d") {
+      this.functionsPanelDismissed = false;
+      requestAnimationFrame(() => this.updateFunctionsPanel());
+    } else if (tool !== "select" && tool !== "direct-select") {
+      this.functionsPanel.close("hidden");
+    }
     if (tool !== "magic-move") {
       this.magicMoveController.deactivate();
     }
@@ -1480,10 +1535,21 @@ class App {
       tool: toolStore.get(),
       selection: selectionStore.get(),
       pickedAnchorCount: this.directSelectController.getPickedAnchorCount(),
+      stamp3dHasAsset: this.stamp3dController.hasAsset(),
+      stamp3dDragMode: stamp3dSessionStore.get().dragMode,
     };
   }
 
   private getFunctionsPanelKey(context: ContextualActionContext, functionIds: string[]): string {
+    if (context.tool === "stamp-3d") {
+      return [
+        context.tool,
+        stamp3dLibraryStore.get().activeAssetId ?? "",
+        this.stamp3dController.getBoxKey(),
+        context.stamp3dDragMode ?? "",
+        functionIds.join(","),
+      ].join("|");
+    }
     const b = this.renderer.selectionBounds();
     return [
       context.tool,
@@ -1496,6 +1562,15 @@ class App {
   }
 
   private getFunctionsPanelPosition(context: ContextualActionContext): { x: number; y: number } | null {
+    if (context.tool === "stamp-3d") {
+      const bounds = this.stamp3dController.getScreenBounds();
+      if (!bounds) return null;
+      return {
+        x: bounds.x + bounds.width / 2,
+        y: bounds.y + bounds.height + 12,
+      };
+    }
+
     if (context.tool === "select") {
       const bounds = this.renderer.selectionScreenBounds();
       if (!bounds) return null;
@@ -1532,7 +1607,11 @@ class App {
   }
 
   private updateFunctionsPanel() {
-    if (this.duplicateDragSession || this.directSelectController.isPathEditDragActive()) {
+    if (
+      this.duplicateDragSession ||
+      this.directSelectController.isPathEditDragActive() ||
+      this.stamp3dController.isMenuDragActive()
+    ) {
       this.functionsPanel.close("hidden");
       return;
     }
@@ -2098,6 +2177,9 @@ class App {
       moveSelectionToNewLayer: () => this.moveSelectionToNewLayer(),
       convertSelectionToSymbol: () => this.convertSelectionToSymbol(),
       openSymbolInstancePopup: () => void this.openSymbolInstancePopup(),
+      stamp3dCommit: () => void this.stamp3dController.stampCurrentFrame(),
+      stamp3dSetDragMode: (mode) =>
+        stamp3dSessionStore.update((s) => ({ ...s, dragMode: mode })),
     });
     if (didRun) {
       requestAnimationFrame(() => this.updateFunctionsPanel());
@@ -2444,7 +2526,29 @@ class App {
     this.requestRedraw();
   }
 
+  private stamp3dMenuDragKind(functionId: string): Stamp3dMenuDragKind | null {
+    switch (functionId) {
+      case "stamp-3d-move":
+        return "move";
+      case "stamp-3d-orbit":
+        return "orbit";
+      case "stamp-3d-pan":
+        return "pan";
+      case "stamp-3d-zoom":
+        return "zoom";
+      default:
+        return null;
+    }
+  }
+
   private onFunctionDragStart(functionId: string) {
+    const stamp3dKind = this.stamp3dMenuDragKind(functionId);
+    if (stamp3dKind) {
+      if (!this.stamp3dController.beginMenuDrag(stamp3dKind)) return;
+      this.functionsPanel.close("hidden");
+      return;
+    }
+
     if (functionId === "simplify") {
       if (!this.directSelectController.beginPathEditDrag(functionId)) return;
       this.functionsPanel.close("hidden");
@@ -2466,6 +2570,12 @@ class App {
   }
 
   private onFunctionDragMove(functionId: string, dx: number, dy: number) {
+    const stamp3dKind = this.stamp3dMenuDragKind(functionId);
+    if (stamp3dKind) {
+      this.stamp3dController.updateMenuDrag(stamp3dKind, dx, dy);
+      return;
+    }
+
     if (functionId === "simplify") {
       if (!this.directSelectController.isPathEditDragActive()) return;
       const world = this.camera.screenDeltaToWorld(dx, dy);
@@ -2488,6 +2598,15 @@ class App {
   }
 
   private onFunctionDragEnd(functionId: string, dx: number, dy: number) {
+    const stamp3dKind = this.stamp3dMenuDragKind(functionId);
+    if (stamp3dKind) {
+      this.stamp3dController.updateMenuDrag(stamp3dKind, dx, dy);
+      this.stamp3dController.endMenuDrag();
+      this.functionsPanelDismissed = false;
+      requestAnimationFrame(() => this.updateFunctionsPanel());
+      return;
+    }
+
     if (functionId === "simplify") {
       if (!this.directSelectController.isPathEditDragActive()) return;
       this.onFunctionDragMove(functionId, dx, dy);

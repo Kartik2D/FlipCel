@@ -27,6 +27,12 @@ import type { BrushTip } from "../tools/brush";
 import type { TileRect } from "../geometry/tiling";
 import { scheduler, Surface } from "./frame-scheduler";
 
+export interface OffsetPreviewLayer {
+  strip: Path2D;
+  mask?: Path2D;
+  mode: "inside" | "subtract" | "raw";
+}
+
 export class FeedbackLayer {
   private ctx: CanvasRenderingContext2D;
   private config: CanvasConfig;
@@ -47,7 +53,7 @@ export class FeedbackLayer {
   private brushTip: BrushTip = "circle";
   private brushTipAngle = 0;
   /** Offset-tool preview, in world px. */
-  private offsetPreview: Path2D | null = null;
+  private offsetPreview: readonly OffsetPreviewLayer[] | null = null;
   private offsetPreviewColor = "#037ffc";
   /** Isolated symbol edit: world axes through the origin. */
   private showOriginAxes = false;
@@ -99,8 +105,11 @@ export class FeedbackLayer {
   }
 
   /** Live offset band. `null` clears it. */
-  setOffsetPreview(path: Path2D | null, color = this.offsetPreviewColor) {
-    this.offsetPreview = path;
+  setOffsetPreview(
+    layers: readonly OffsetPreviewLayer[] | null,
+    color = this.offsetPreviewColor,
+  ) {
+    this.offsetPreview = layers;
     if (color) this.offsetPreviewColor = color;
     this.invalidate();
   }
@@ -515,16 +524,28 @@ export class FeedbackLayer {
   }
 
   private drawOffsetPreview(dpr: number) {
-    const path = this.offsetPreview;
+    const layers = this.offsetPreview;
     const camera = this.camera;
-    if (!path || !camera) return;
+    if (!layers || layers.length === 0 || !camera) return;
     const m = camera.getTransformMatrix();
     const ctx = this.ctx;
     ctx.save();
     ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, m[5] * dpr);
     ctx.globalAlpha = 0.55;
     ctx.fillStyle = this.offsetPreviewColor;
-    ctx.fill(path, "evenodd");
+    for (const layer of layers) {
+      ctx.save();
+      if (layer.mask && layer.mode === "inside") {
+        ctx.clip(layer.mask, "evenodd");
+      } else if (layer.mask && layer.mode === "subtract") {
+        const inv = new Path2D();
+        inv.rect(-1e6, -1e6, 2e6, 2e6);
+        inv.addPath(layer.mask);
+        ctx.clip(inv, "evenodd");
+      }
+      ctx.fill(layer.strip, "nonzero");
+      ctx.restore();
+    }
     ctx.restore();
   }
 

@@ -7,12 +7,17 @@ import type { HistoryManager } from "../document/history";
 import type { Camera } from "../render/camera";
 import { setSelectionClipboardFromSelection } from "./selection-clipboard";
 import type { SelectionState } from "../state/index";
+import type { Stamp3dDragMode } from "../tools/stamp-3d-library";
 
 export interface ContextualActionContext {
   tool: ToolId;
   /** Select-tool selection summary. */
   selection: SelectionState;
   pickedAnchorCount: number;
+  /** Whether a 3D Stamp GLB asset is active. */
+  stamp3dHasAsset?: boolean;
+  /** Active 3D Stamp canvas drag mode. */
+  stamp3dDragMode?: Stamp3dDragMode;
 }
 
 export interface ContextualActionMenuItem {
@@ -20,10 +25,14 @@ export interface ContextualActionMenuItem {
   name: string;
   negative?: boolean;
   draggable?: boolean;
+  dragAxis?: "2d" | "1d";
+  dragHintTitle?: string;
+  active?: boolean;
 }
 
-interface ContextualActionDef extends ContextualActionMenuItem {
+interface ContextualActionDef extends Omit<ContextualActionMenuItem, "active"> {
   isAvailable: (context: ContextualActionContext) => boolean;
+  isActive?: (context: ContextualActionContext) => boolean;
   run: (context: ContextualActionContext, services: ContextualActionServices) => void;
 }
 
@@ -37,6 +46,8 @@ export interface ContextualActionServices {
   moveSelectionToNewLayer: () => void;
   convertSelectionToSymbol: () => void;
   openSymbolInstancePopup: () => void;
+  stamp3dCommit?: () => void;
+  stamp3dSetDragMode?: (mode: Stamp3dDragMode) => void;
 }
 
 const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
@@ -52,6 +63,8 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
     id: "duplicate",
     name: "Duplicate",
     draggable: true,
+    dragAxis: "2d",
+    dragHintTitle: "drag to place",
     isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
     run: (_context, services) => {
       const worldOffset = 10 / services.camera.zoom;
@@ -119,6 +132,8 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
     id: "simplify",
     name: "Simplify",
     draggable: true,
+    dragAxis: "1d",
+    dragHintTitle: "drag for intensity",
     isAvailable: (context) =>
       context.tool === "direct-select"
       && context.selection.count > 0
@@ -151,12 +166,76 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
       services.closePanel();
     },
   },
+  {
+    id: "stamp-3d-move",
+    name: "Move",
+    draggable: true,
+    dragAxis: "2d",
+    dragHintTitle: "drag to move, click for Move mode",
+    isAvailable: (context) => context.tool === "stamp-3d" && Boolean(context.stamp3dHasAsset),
+    isActive: (context) => context.stamp3dDragMode === "move",
+    run: (_context, services) => {
+      services.stamp3dSetDragMode?.("move");
+    },
+  },
+  {
+    id: "stamp-3d-orbit",
+    name: "Orbit",
+    draggable: true,
+    dragAxis: "2d",
+    dragHintTitle: "drag to orbit, click for Orbit mode",
+    isAvailable: (context) => context.tool === "stamp-3d" && Boolean(context.stamp3dHasAsset),
+    isActive: (context) => context.stamp3dDragMode === "orbit",
+    run: (_context, services) => {
+      services.stamp3dSetDragMode?.("orbit");
+    },
+  },
+  {
+    id: "stamp-3d-pan",
+    name: "Pan",
+    draggable: true,
+    dragAxis: "2d",
+    dragHintTitle: "drag to pan, click for Pan mode",
+    isAvailable: (context) => context.tool === "stamp-3d" && Boolean(context.stamp3dHasAsset),
+    isActive: (context) => context.stamp3dDragMode === "pan",
+    run: (_context, services) => {
+      services.stamp3dSetDragMode?.("pan");
+    },
+  },
+  {
+    id: "stamp-3d-zoom",
+    name: "Zoom",
+    draggable: true,
+    dragAxis: "1d",
+    dragHintTitle: "drag to zoom, click for Zoom mode",
+    isAvailable: (context) => context.tool === "stamp-3d" && Boolean(context.stamp3dHasAsset),
+    isActive: (context) => context.stamp3dDragMode === "zoom",
+    run: (_context, services) => {
+      services.stamp3dSetDragMode?.("zoom");
+    },
+  },
+  {
+    id: "stamp-3d-paste",
+    name: "Paste",
+    isAvailable: (context) => context.tool === "stamp-3d" && Boolean(context.stamp3dHasAsset),
+    run: (_context, services) => {
+      services.stamp3dCommit?.();
+    },
+  },
 ];
 
 export function getAvailableContextualActions(context: ContextualActionContext): ContextualActionMenuItem[] {
   return CONTEXTUAL_ACTION_REGISTRY
     .filter((fn) => fn.isAvailable(context))
-    .map(({ id, name, negative, draggable }) => ({ id, name, negative, draggable }));
+    .map(({ id, name, negative, draggable, dragAxis, dragHintTitle, isActive }) => ({
+      id,
+      name,
+      negative,
+      draggable,
+      dragAxis,
+      dragHintTitle,
+      active: isActive ? isActive(context) : false,
+    }));
 }
 
 export function runContextualAction(

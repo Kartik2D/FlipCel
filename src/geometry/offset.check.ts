@@ -596,5 +596,20 @@ const square = prepareOffset([rectRing(0, 0, 100, 100)]);
   w5.free();
 }
 
+{
+  // Curve fitting keeps final committed vertex count compact (not hundreds of tiny L segments).
+  const circle = prepareOffset([ellipseRing(100, 100, 60, 60)]);
+  const out = offsetOutsideRings(circle, 15, {
+    bySharpness: true,
+    minScale: 0.2,
+    maxScale: 1.0,
+    smoothness: 0.5,
+  });
+  const totalSegs = out.reduce((acc, r) => acc + r.segs.length, 0);
+  const hasCurves = out.some((r) => r.segs.some((s) => s.kind === "C"));
+  check("fitted circle offset has compact segment count", totalSegs > 0 && totalSegs <= 30, `segs=${totalSegs}`);
+  check("fitted circle offset uses cubic curves", hasCurves);
+}
+
 console.log(failures === 0 ? "\noffset.check: all passed" : `\noffset.check: ${failures} failure(s)`);
 if (failures) process.exit(1);

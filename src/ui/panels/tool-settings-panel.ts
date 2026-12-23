@@ -16,7 +16,6 @@ import {
   STAMP_3D_MIN_FOV,
   getActiveStamp3dAsset,
   pickAndImportGlbAssets,
-  resetStamp3dCamera,
   selectStamp3dAsset,
   setStamp3dAnimation,
   setStampCameraFov,
@@ -523,8 +522,8 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
               <blocky-button
                 flat
                 stretch
-                @click=${() => resetStamp3dCamera()}
-                >Reset cam</blocky-button
+                @click=${() => this.emit("stamp-3d-reset")}
+                >Reset</blocky-button
               >
               <blocky-button
                 flat

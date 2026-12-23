@@ -164,6 +164,16 @@ export class Camera {
     this._rotation = this.targetRotation;
   }
 
+  /** True while the present pose has not yet settled onto target. */
+  isMoving(): boolean {
+    return (
+      this.x !== this.targetX ||
+      this.y !== this.targetY ||
+      this._zoom !== this.targetZoom ||
+      this._rotation !== this.targetRotation
+    );
+  }
+
   /**
    * Exponential smoothing toward target (call once per frame).
    *

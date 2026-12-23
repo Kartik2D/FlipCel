@@ -66,6 +66,11 @@ export const Events = {
   CAMERA_ZOOM: "camera:zoom",
   CAMERA_ROTATE: "camera:rotate",
 
+  /** Pan drag began (middle mouse or pan tool). */
+  PAN_GESTURE_START: "input:pan-start",
+  /** Pan drag ended. */
+  PAN_GESTURE_END: "input:pan-end",
+
   /** Two-finger pinch began (cancel rotation snap-back, etc.). */
   PINCH_GESTURE_START: "input:pinch-start",
   /** Two-finger pinch ended (e.g. snap rotation near 0). */

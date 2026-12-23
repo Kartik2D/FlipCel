@@ -41,11 +41,13 @@ import {
   orbitStampCamera,
   panStampCamera,
   pickAndImportGlbAssets,
+  resetStamp3dCamera,
   stamp3dLibraryStore,
   stamp3dSessionStore,
   stampCameraToResolved,
   setStampCameraFov,
   zoomStampCamera,
+  type Stamp3dCameraState,
 } from "../tools/stamp-3d-library";
 import {
   renderGlbColorMasks,
@@ -81,9 +83,38 @@ type ActiveGesture =
       anchorLocal: Point;
     };
 
+export type Stamp3dMenuDragKind = "move" | "orbit" | "pan" | "zoom";
+
+type MenuDragSession =
+  | { kind: "move"; origCx: number; origCy: number }
+  | { kind: "orbit"; origCam: Stamp3dCameraState }
+  | { kind: "pan"; origCam: Stamp3dCameraState; viewportHeightPx: number }
+  | { kind: "zoom"; origCam: Stamp3dCameraState };
+
 const MIN_BOX_WORLD = 24;
 const HANDLE_HIT_PX = 14;
-const BORDER_HIT_PX = 11;
+const BORDER_HIT_PX = 13;
+
+const RESIZE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"] as const;
+
+function resizeCursorForHandle(
+  handle: Exclude<SelectionHandleId, "rotate" | "pivot">,
+  rotationRad: number,
+): string {
+  const baseAngles: Record<Exclude<SelectionHandleId, "rotate" | "pivot">, number> = {
+    e: 0,
+    w: 0,
+    se: Math.PI / 4,
+    nw: Math.PI / 4,
+    s: Math.PI / 2,
+    n: Math.PI / 2,
+    sw: (3 * Math.PI) / 4,
+    ne: (3 * Math.PI) / 4,
+  };
+  const angle = baseAngles[handle] + rotationRad;
+  const idx = ((Math.round(angle / (Math.PI / 4)) % 4) + 4) % 4;
+  return RESIZE_CURSORS[idx]!;
+}
 
 export class Stamp3dController {
   private config: CanvasConfig;
@@ -97,6 +128,8 @@ export class Stamp3dController {
 
   private box: Stamp3dViewportBox | null = null;
   private gesture: ActiveGesture | null = null;
+  private menuDrag: MenuDragSession | null = null;
+  private hoveredBorder = false;
   private active = false;
   private stamping = false;
   private lastAssetId: string | null = null;
@@ -149,6 +182,8 @@ export class Stamp3dController {
     if (this.active === active) return;
     this.active = active;
     this.gesture = null;
+    this.menuDrag = null;
+    this.hoveredBorder = false;
     if (active) {
       this.ensureBoxForActiveAsset(false);
       this.drawUI();
@@ -163,6 +198,194 @@ export class Stamp3dController {
 
   hasAsset(): boolean {
     return getActiveStamp3dAsset() !== null;
+  }
+
+  isMenuDragActive(): boolean {
+    return this.menuDrag !== null;
+  }
+
+  /** Reset both the 3D camera view and the viewport box position, size, and rotation. */
+  resetViewAndPosition(): void {
+    resetStamp3dCamera();
+    this.box = null;
+    this.gesture = null;
+    this.menuDrag = null;
+    this.hoveredBorder = false;
+    this.previewCacheKey = "";
+    this.ensureBoxForActiveAsset(true);
+    if (this.active) this.drawUI();
+  }
+
+  /** Screen-space AABB of the (possibly rotated) 3D viewport box in viewport CSS px. */
+  getScreenBounds(): { x: number; y: number; width: number; height: number } | null {
+    if (!this.active) return null;
+    this.ensureBoxForActiveAsset(false);
+    const info = this.getScreenBoxInfo();
+    if (!info) return null;
+    const { centerScreen, sw, sh, totalRot } = info;
+    const absC = Math.abs(Math.cos(totalRot));
+    const absS = Math.abs(Math.sin(totalRot));
+    const bbW = sw * absC + sh * absS;
+    const bbH = sw * absS + sh * absC;
+    return {
+      x: centerScreen.x - bbW * 0.5,
+      y: centerScreen.y - bbH * 0.5,
+      width: bbW,
+      height: bbH,
+    };
+  }
+
+  /** Compact key representing the current box geometry for contextual menu positioning. */
+  getBoxKey(): string {
+    if (!this.box) return "";
+    return [
+      Math.round(this.box.cx),
+      Math.round(this.box.cy),
+      Math.round(this.box.width),
+      Math.round(this.box.height),
+      Math.round(this.box.rotation * 100),
+    ].join(",");
+  }
+
+  // ------------------------------------------------------------
+  // Contextual Menu Drags (Move, Orbit, Pan, Zoom)
+  // ------------------------------------------------------------
+
+  beginMenuDrag(kind: Stamp3dMenuDragKind): boolean {
+    if (!this.active || !this.hasAsset()) return false;
+    this.ensureBoxForActiveAsset(false);
+    if (!this.box) return false;
+
+    if (kind === "move") {
+      this.menuDrag = {
+        kind: "move",
+        origCx: this.box.cx,
+        origCy: this.box.cy,
+      };
+      return true;
+    }
+
+    const cam = stamp3dSessionStore.get().camera;
+    if (!cam) return false;
+
+    if (kind === "orbit") {
+      this.menuDrag = { kind: "orbit", origCam: cloneStampCamera(cam) };
+      return true;
+    }
+
+    if (kind === "pan") {
+      const info = this.getScreenBoxInfo();
+      this.menuDrag = {
+        kind: "pan",
+        origCam: cloneStampCamera(cam),
+        viewportHeightPx: info?.sh ?? 240,
+      };
+      return true;
+    }
+
+    if (kind === "zoom") {
+      this.menuDrag = { kind: "zoom", origCam: cloneStampCamera(cam) };
+      return true;
+    }
+
+    return false;
+  }
+
+  updateMenuDrag(kind: Stamp3dMenuDragKind, dxScreen: number, dyScreen: number): void {
+    if (!this.menuDrag || this.menuDrag.kind !== kind || !this.box) return;
+
+    if (this.menuDrag.kind === "move") {
+      const worldDelta = this.camera.screenDeltaToWorld(dxScreen, dyScreen);
+      let dx = worldDelta.x;
+      let dy = worldDelta.y;
+      if (modifiersStore.get().shift) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
+      this.box = {
+        ...this.box,
+        cx: this.menuDrag.origCx + dx,
+        cy: this.menuDrag.origCy + dy,
+      };
+      this.drawUI();
+      return;
+    }
+
+    if (this.menuDrag.kind === "orbit") {
+      const nextCam = orbitStampCamera(this.menuDrag.origCam, dxScreen, dyScreen);
+      stamp3dSessionStore.update((s) => ({ ...s, camera: nextCam }));
+      return;
+    }
+
+    if (this.menuDrag.kind === "pan") {
+      const nextCam = panStampCamera(
+        this.menuDrag.origCam,
+        dxScreen,
+        dyScreen,
+        this.menuDrag.viewportHeightPx,
+      );
+      stamp3dSessionStore.update((s) => ({ ...s, camera: nextCam }));
+      return;
+    }
+
+    if (this.menuDrag.kind === "zoom") {
+      // Dragging right zooms in; dragging left zooms out.
+      const factor = Math.pow(1.006, -dxScreen);
+      const nextCam = zoomStampCamera(this.menuDrag.origCam, factor);
+      stamp3dSessionStore.update((s) => ({ ...s, camera: nextCam }));
+    }
+  }
+
+  endMenuDrag(): void {
+    if (!this.menuDrag) return;
+    this.menuDrag = null;
+    if (this.active) this.drawUI();
+  }
+
+  /** Hover hit-test: updates border hover highlight and returns the CSS cursor. */
+  handleHover(point: Point): string {
+    if (!this.active) return "default";
+    if (this.gesture) {
+      if (this.gesture.kind === "move") return "move";
+      if (this.gesture.kind === "zoom") return "ns-resize";
+      return "grabbing";
+    }
+
+    const screen = pixelToViewport(point, this.config);
+    const info = this.getScreenBoxInfo();
+    const local = this.screenToBoxLocal(screen);
+    let nextHoveredBorder = false;
+    let cursor = "default";
+
+    if (info && local) {
+      if (!this.hasAsset()) {
+        if (this.isInsideBox(local, info.sw, info.sh)) {
+          cursor = "pointer";
+        }
+      } else {
+        const handle = this.hitTestHandle(local, info.sw, info.sh);
+        if (handle === "rotate") {
+          cursor = "grab";
+        } else if (handle && handle !== "pivot") {
+          cursor = resizeCursorForHandle(handle, info.totalRot);
+        } else if (this.isOnBoxBorder(local, info.sw, info.sh)) {
+          nextHoveredBorder = true;
+          cursor = "move";
+        } else if (this.isInsideBox(local, info.sw, info.sh)) {
+          const mods = modifiersStore.get();
+          const dragMode = stamp3dSessionStore.get().dragMode;
+          if (dragMode === "move") cursor = "move";
+          else if (mods.alt || dragMode === "zoom") cursor = "ns-resize";
+          else cursor = "grab";
+        }
+      }
+    }
+
+    if (nextHoveredBorder !== this.hoveredBorder) {
+      this.hoveredBorder = nextHoveredBorder;
+      this.drawUI();
+    }
+    return cursor;
   }
 
   private ensureBoxForActiveAsset(resetAspect: boolean): void {
@@ -858,6 +1081,13 @@ export class Stamp3dController {
             pivot: { x: 0, y: 0 },
           }
         : null;
+    if (this.hoveredBorder || this.gesture?.kind === "move" || this.menuDrag?.kind === "move") {
+      ctx.save();
+      ctx.strokeStyle = "rgba(77, 115, 215, 0.45)";
+      ctx.lineWidth = 7;
+      ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+      ctx.restore();
+    }
     drawTransformChrome(rect, ctx, rotating, null);
 
     ctx.restore();

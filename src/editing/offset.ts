@@ -10,7 +10,7 @@
 import type { CanvasConfig, Point } from "../geometry/types";
 import type { Camera } from "../render/camera";
 import type { ChromeLayer } from "../render/chrome-layer";
-import type { FeedbackLayer } from "../render/feedback-layer";
+import type { FeedbackLayer, OffsetPreviewLayer } from "../render/feedback-layer";
 import { scheduler, Surface } from "../render/frame-scheduler";
 import type { StageRenderer } from "../render/stage-renderer";
 import { pixelToViewport } from "../geometry/coords";
@@ -19,6 +19,7 @@ import {
   offsetBand,
   offsetDragDistance,
   offsetOutsideRings,
+  offsetPreviewStripPath,
   prepareOffset,
   type OffsetOptions,
   type OffsetOutlineStyle,
@@ -38,11 +39,9 @@ import {
   BoolOp,
   polygonRing,
   regionOpRings,
-  ringBounds,
   ringsToPath2D,
   transformRing,
   translation,
-  type Bounds,
   type Px,
   type Ring,
   type VectorLayer,
@@ -56,8 +55,14 @@ interface OffsetCellTarget {
   layerId: string;
   cellFrame: number | null;
   shape: OffsetShape;
-  occluders: Array<{ rings: Ring[]; bounds: Bounds }>;
-  rings: Ring[] | null;
+  shapeMask: Path2D;
+  occluderMask: Path2D | null;
+}
+
+interface PendingCommit {
+  effective: number;
+  outsideOnly: boolean;
+  baseOptions: OffsetOptions;
 }
 
 export class OffsetController {
@@ -74,7 +79,7 @@ export class OffsetController {
   private maxDragDistSq = 0;
   private capturedOnCurrentGesture = false;
   private lastTap: { at: Px; timeMs: number } | null = null;
-  private behind = false;
+  private pendingCommit: PendingCommit | null = null;
   /** World shift from the tile under the cursor back to the canonical tile. */
   private tileShift: Px = { x: 0, y: 0 };
   private previewKey = "";
@@ -122,7 +127,7 @@ export class OffsetController {
       if (this.targets.length > 0) {
         this.startVp = { x: vp.x, y: vp.y };
         this.maxDragDistSq = 0;
-        for (const t of this.targets) t.rings = null;
+        this.pendingCommit = null;
         this.previewKey = "";
         this.feedbackLayer.setDrawingState(true);
       }
@@ -132,7 +137,7 @@ export class OffsetController {
     if (this.targets.length > 0) {
       this.startVp = { x: vp.x, y: vp.y };
       this.maxDragDistSq = 0;
-      for (const t of this.targets) t.rings = null;
+      this.pendingCommit = null;
       this.previewKey = "";
       this.feedbackLayer.setDrawingState(true);
       return;
@@ -177,9 +182,8 @@ export class OffsetController {
       this.commitLasso();
       return;
     }
-    const ready = this.targets.filter((t) => t.rings && t.rings.length > 0);
-    const behind = this.behind;
-    if (ready.length === 0) {
+    const pending = this.pendingCommit;
+    if (!pending || Math.abs(pending.effective) === 0 || this.targets.length === 0) {
       if (
         !this.capturedOnCurrentGesture &&
         this.startVp &&
@@ -192,19 +196,33 @@ export class OffsetController {
       this.capturedOnCurrentGesture = false;
       this.startVp = null;
       this.maxDragDistSq = 0;
-      for (const t of this.targets) t.rings = null;
+      this.pendingCommit = null;
       this.previewKey = "";
       this.feedbackLayer.setOffsetPreview(null);
       this.feedbackLayer.setDrawingState(false);
       return;
     }
 
-    const commits = ready.map((t) => ({
-      layerId: t.layerId,
-      cellFrame: t.cellFrame,
-      rings: t.rings!,
-    }));
+    // Run exact DCEL boolean union + Bezier curve fitting once on commit.
+    const distance = Math.abs(pending.effective);
+    const inside = pending.effective < 0;
+    const commits: Array<{ layerId: string; cellFrame: number | null; rings: Ring[] }> = [];
+    for (const target of this.targets) {
+      const options: OffsetOptions = {
+        ...pending.baseOptions,
+        wobbleStart: (pending.baseOptions.wobbleStart ?? 0) + (target.cellFrame ?? 0),
+      };
+      const rings = pending.outsideOnly
+        ? offsetOutsideRings(target.shape, distance, options)
+        : offsetBand(target.shape, distance, inside, options);
+      if (rings.length > 0) {
+        commits.push({ layerId: target.layerId, cellFrame: target.cellFrame, rings });
+      }
+    }
+    const behind = pending.outsideOnly;
     this.clear();
+
+    if (commits.length === 0) return;
 
     const color = colorStore.get();
     const mode = behind ? "behind" : "add";
@@ -243,7 +261,7 @@ export class OffsetController {
     this.maxDragDistSq = 0;
     this.capturedOnCurrentGesture = false;
     this.lastTap = null;
-    this.behind = false;
+    this.pendingCommit = null;
     this.previewKey = "";
     this.tileShift = { x: 0, y: 0 };
     this.feedbackLayer.setOffsetPreview(null);
@@ -326,73 +344,78 @@ export class OffsetController {
     this.previewKey = key;
 
     const distance = Math.abs(effective);
-    this.behind = outsideOnly;
+    const baseOptions: OffsetOptions = {
+      style,
+      bySharpness,
+      minScale,
+      maxScale,
+      smoothness,
+      inverse,
+      wobble,
+      wobbleFrequency,
+      wobbleRegularity,
+      wobbleStart,
+      wobbleSmoothness,
+      wobbleMin,
+      wobbleMax,
+    };
+    this.pendingCommit =
+      distance > 0 ? { effective, outsideOnly, baseOptions } : null;
 
+    if (distance === 0) {
+      this.feedbackLayer.setOffsetPreview(null);
+      return;
+    }
+
+    // Fast Canvas2D preview with zero WASM DCEL calls while dragging.
     const shift = this.tileShift;
-    const combined = new Path2D();
-    let anyPreview = false;
-
+    const hasShift = shift.x !== 0 || shift.y !== 0;
+    const layers: OffsetPreviewLayer[] = [];
     for (const target of this.targets) {
       const options: OffsetOptions = {
-        style,
-        bySharpness,
-        minScale,
-        maxScale,
-        smoothness,
-        inverse,
-        wobble,
-        wobbleFrequency,
-        wobbleRegularity,
+        ...baseOptions,
         wobbleStart: wobbleStart + (target.cellFrame ?? 0),
-        wobbleSmoothness,
-        wobbleMin,
-        wobbleMax,
       };
-      const rings =
-        distance === 0
-          ? []
-          : outsideOnly
-            ? offsetOutsideRings(target.shape, distance, options)
-            : offsetBand(target.shape, distance, effective < 0, options);
-      target.rings = rings.length ? rings : null;
-
-      let previewRings = target.rings;
-      if (previewRings && outsideOnly) {
-        const b = ringBounds(previewRings);
-        if (b) {
-          const occluders: Ring[] = [];
-          for (const r of target.occluders) {
-            if (boundsOverlap(b, r.bounds)) occluders.push(...r.rings);
-          }
-          if (occluders.length > 0) {
-            const clipped = regionOpRings(previewRings, occluders, BoolOp.Subtract);
-            previewRings = clipped.length ? clipped : null;
-          }
-        }
+      const strip = offsetPreviewStripPath(
+        target.shape,
+        distance,
+        outsideOnly,
+        options,
+        hasShift ? shift : undefined,
+      );
+      if (!strip) continue;
+      if (outsideOnly) {
+        layers.push({
+          strip,
+          mask: target.occluderMask ?? undefined,
+          mode: target.occluderMask ? "subtract" : "raw",
+        });
+      } else {
+        layers.push({
+          strip,
+          mask: target.shapeMask,
+          mode: effective < 0 ? "inside" : "subtract",
+        });
       }
-
-      if (!previewRings || previewRings.length === 0) continue;
-      const shown =
-        shift.x !== 0 || shift.y !== 0
-          ? previewRings.map((r) => transformRing(r, translation(shift.x, shift.y)))
-          : previewRings;
-      combined.addPath(ringsToPath2D(shown));
-      anyPreview = true;
     }
 
     this.feedbackLayer.setOffsetPreview(
-      anyPreview ? combined : null,
+      layers.length > 0 ? layers : null,
       colorStore.get(),
     );
   }
 
-  private occludersFor(art: VectorLayer): Array<{ rings: Ring[]; bounds: Bounds }> {
-    const occluders: Array<{ rings: Ring[]; bounds: Bounds }> = [];
-    for (const region of art.regions()) {
-      const bounds = ringBounds(region.rings);
-      if (bounds) occluders.push({ rings: region.rings, bounds });
-    }
-    return occluders;
+  private maskForRings(rings: readonly Ring[], shift: Px): Path2D {
+    const shown =
+      shift.x !== 0 || shift.y !== 0
+        ? rings.map((r) => transformRing(r, translation(shift.x, shift.y)))
+        : rings;
+    return ringsToPath2D(shown);
+  }
+
+  private occluderMaskFor(art: VectorLayer, shift: Px): Path2D | null {
+    const rings = art.regions().flatMap((region) => region.rings);
+    return rings.length > 0 ? this.maskForRings(rings, shift) : null;
   }
 
   /** Capture the filled face under `vp` (or add it to the current capture when `add` is true). */
@@ -449,37 +472,42 @@ export class OffsetController {
     this.feedbackLayer.setDrawingState(false);
     this.startVp = null;
     this.maxDragDistSq = 0;
-    this.behind = false;
+    this.pendingCommit = null;
     this.previewKey = "";
 
     if (add && this.targets.length > 0) {
+      const shift = this.tileShift;
       const existing = this.targets.find(
         (t) => t.layerId === hit.layerId && t.cellFrame === hit.cellFrame,
       );
       if (existing) {
         const combined = regionOpRings(existing.shape.rings, hit.rings, BoolOp.Union);
-        if (combined.length > 0) existing.shape = prepareOffset(combined);
-        existing.rings = null;
+        if (combined.length > 0) {
+          existing.shape = prepareOffset(combined);
+          existing.shapeMask = this.maskForRings(existing.shape.rings, shift);
+        }
       } else {
+        const shape = prepareOffset(hit.rings);
         this.targets.push({
           layerId: hit.layerId,
           cellFrame: hit.cellFrame,
-          shape: prepareOffset(hit.rings),
-          occluders: this.occludersFor(hit.art),
-          rings: null,
+          shape,
+          shapeMask: this.maskForRings(shape.rings, shift),
+          occluderMask: this.occluderMaskFor(hit.art, shift),
         });
       }
       scheduler.invalidate(Surface.CHROME);
       return;
     }
 
+    const shape = prepareOffset(hit.rings);
     this.targets = [
       {
         layerId: hit.layerId,
         cellFrame: hit.cellFrame,
-        shape: prepareOffset(hit.rings),
-        occluders: this.occludersFor(hit.art),
-        rings: null,
+        shape,
+        shapeMask: this.maskForRings(shape.rings, tileShift),
+        occluderMask: this.occluderMaskFor(hit.art, tileShift),
       },
     ];
     this.tileShift = tileShift;
@@ -528,6 +556,13 @@ export class OffsetController {
       ? this.renderer.editableCells("all")
       : this.renderer.editableCells("active");
 
+    let shift: Px = { x: 0, y: 0 };
+    if (tile) {
+      const anchor = world[Math.floor(world.length / 2)]!;
+      const wrapped = wrapPointToTile(anchor, tile);
+      shift = { x: wrapped.kx * tile.width, y: wrapped.ky * tile.height };
+    }
+
     const captured: OffsetCellTarget[] = [];
     for (const { layerId, cell } of cells) {
       if (cell.art.isEmpty()) continue;
@@ -547,32 +582,18 @@ export class OffsetController {
       const united = regionOpRings(raw, [], BoolOp.Union);
       if (united.length === 0) continue;
 
+      const shape = prepareOffset(united);
       captured.push({
         layerId,
         cellFrame: cell.frame,
-        shape: prepareOffset(united),
-        occluders: this.occludersFor(cell.art),
-        rings: null,
+        shape,
+        shapeMask: this.maskForRings(shape.rings, shift),
+        occluderMask: this.occluderMaskFor(cell.art, shift),
       });
     }
 
     this.targets = captured;
-    if (captured.length > 0 && tile) {
-      const anchor = world[Math.floor(world.length / 2)]!;
-      const wrapped = wrapPointToTile(anchor, tile);
-      this.tileShift = { x: wrapped.kx * tile.width, y: wrapped.ky * tile.height };
-    } else {
-      this.tileShift = { x: 0, y: 0 };
-    }
+    this.tileShift = captured.length > 0 ? shift : { x: 0, y: 0 };
     scheduler.invalidate(Surface.CHROME);
   }
-}
-
-function boundsOverlap(a: Bounds, b: Bounds): boolean {
-  return (
-    a.x <= b.x + b.width &&
-    a.x + a.width >= b.x &&
-    a.y <= b.y + b.height &&
-    a.y + a.height >= b.y
-  );
 }

@@ -418,7 +418,9 @@ export class ToolSession {
     }
 
     if (tool === "stamp-3d") {
+      deps.setSelectionGestureActive(true);
       deps.stamp3dController.handleStart(point);
+      deps.updateFunctionsPanel();
       return;
     }
 
@@ -648,6 +650,9 @@ export class ToolSession {
 
     if (tool === "stamp-3d") {
       deps.stamp3dController.handleEnd();
+      deps.setSelectionGestureActive(false);
+      deps.setFunctionsPanelDismissed(false);
+      deps.updateFunctionsPanel();
       return;
     }
 
@@ -774,6 +779,9 @@ export class ToolSession {
 
     if (tool === "stamp-3d") {
       deps.stamp3dController.handleCancel();
+      deps.setSelectionGestureActive(false);
+      deps.setFunctionsPanelDismissed(false);
+      deps.updateFunctionsPanel();
       return;
     }
 

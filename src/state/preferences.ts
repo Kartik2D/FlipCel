@@ -420,6 +420,8 @@ export const onionSkinStore = new Store<boolean>(true);
 export const autoHoldStore = new Store<boolean>(true);
 export const realTimeLockStore = new Store<boolean>(false);
 export const brushSizeIndicatorStore = new Store<boolean>(true);
+/** Defer vector re-rasterization/tessellation until camera pan/zoom/rotate completes. */
+export const deferCameraRasterStore = new Store<boolean>(false);
 
 export const PIXEL_RES_MIN = 1;
 export const PIXEL_RES_MAX = 8;

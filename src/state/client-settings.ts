@@ -17,6 +17,7 @@ import {
   WHEEL_FRICTION_OPTIONS,
   autoHoldStore,
   brushSizeIndicatorStore,
+  deferCameraRasterStore,
   SNAP_TOLERANCE_DEFAULT,
   QUICK_SHAPE_HOLD_MS_DEFAULT,
   clampPixelResScale,
@@ -68,6 +69,7 @@ export interface ClientSettings {
   autoHold: boolean;
   realTimeLock: boolean;
   brushSizeIndicator: boolean;
+  deferCameraRaster: boolean;
   pixelResScale: number;
 }
 
@@ -155,6 +157,7 @@ export function defaultClientSettings(): ClientSettings {
     autoHold: true,
     realTimeLock: false,
     brushSizeIndicator: true,
+    deferCameraRaster: false,
     pixelResScale: 1,
   };
 }
@@ -184,6 +187,7 @@ function collectClientSettings(): ClientSettings {
     autoHold: autoHoldStore.get(),
     realTimeLock: realTimeLockStore.get(),
     brushSizeIndicator: brushSizeIndicatorStore.get(),
+    deferCameraRaster: deferCameraRasterStore.get(),
     pixelResScale: pixelResScaleStore.get(),
   };
 }
@@ -236,6 +240,9 @@ function applyClientSettings(raw: unknown): void {
   if (typeof s.realTimeLock === "boolean") realTimeLockStore.set(s.realTimeLock);
   if (typeof s.brushSizeIndicator === "boolean") {
     brushSizeIndicatorStore.set(s.brushSizeIndicator);
+  }
+  if (typeof s.deferCameraRaster === "boolean") {
+    deferCameraRasterStore.set(s.deferCameraRaster);
   }
   if (typeof s.pixelResScale === "number") {
     pixelResScaleStore.set(clampPixelResScale(s.pixelResScale));
@@ -294,6 +301,7 @@ for (const store of [
   autoHoldStore,
   realTimeLockStore,
   brushSizeIndicatorStore,
+  deferCameraRasterStore,
   pixelResScaleStore,
 ]) {
   store.subscribe(persist);

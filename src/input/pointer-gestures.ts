@@ -165,8 +165,11 @@ export class UnifiedInputManager {
     this.lastPinchCenter = null;
     this.lastPinchAngle = null;
     if (this.gestureState !== "idle") {
+      const prev = this.gestureState;
       this.gestureState = "idle";
       this.updateCanvasCursor();
+      if (prev === "panning") bus.emit(Events.PAN_GESTURE_END, undefined);
+      else if (prev === "pinching") bus.emit(Events.PINCH_GESTURE_END, undefined);
     }
   }
 
@@ -674,6 +677,7 @@ export class UnifiedInputManager {
     this.panStartY = screenCoords.y;
     this.canvas.setPointerCapture(pointerId);
     this.updateCanvasCursor();
+    bus.emit(Events.PAN_GESTURE_START, undefined);
   }
 
   private updatePanning(screenCoords: { x: number; y: number }) {
@@ -695,6 +699,7 @@ export class UnifiedInputManager {
     this.gestureState = "idle";
     this.primaryPointerId = null;
     this.updateCanvasCursor();
+    bus.emit(Events.PAN_GESTURE_END, undefined);
   }
 
   // ============================================================

@@ -11,7 +11,8 @@
  * from `minScale` on long straight runs, through mid values on curves, up to
  * `maxScale` on sharp corners and points.
  */
-import { BoolOp, polygonRing, regionOpRings, type Px, type Ring } from "../vector/kernel";
+import { BoolOp, polygonRing, regionOpRings, type Px, type Ring, type Seg } from "../vector/kernel";
+import { fitCubics, type CubicSpan } from "./curve-fit";
 
 /** Maximum chord deviation (world px) when flattening curves. */
 const FLATTEN_TOL = 0.25;
@@ -33,6 +34,10 @@ const SHARPNESS_BASE_SPAN = 14;
 const SHARPNESS_DEADZONE_RAD = 0.08;
 /** Max miter extension relative to vertex radius in straight outline mode. */
 const MITER_LIMIT = 2.5;
+/** Max (x, y, r) deviation (world px) when decimating modulated samples before unioning. */
+const DECIMATE_TOL = 0.35;
+/** Max curve-fit error (world px) when converting DCEL offset polygons to clean Beziers. */
+const FIT_TOL = 0.45;
 
 export type OffsetOutlineStyle = "curvy" | "straight";
 
@@ -156,7 +161,8 @@ export function offsetOutsideRings(
   if (pieces.length === 0) return [];
   const expanded = unionRings(pieces);
   const baseRings = outer.map((item) => item.ring);
-  return regionOpRings(baseRings, expanded, BoolOp.Union);
+  const united = regionOpRings(baseRings, expanded, BoolOp.Union);
+  return simplifyOffsetRings(united);
 }
 
 /**
@@ -173,9 +179,41 @@ export function offsetBand(
   if (pieces.length === 0) return [];
   const strip = unionRings(pieces);
   if (strip.length === 0) return [];
-  return inside
+  const banded = inside
     ? regionOpRings(shape.rings, strip, BoolOp.Intersect)
     : regionOpRings(strip, shape.rings, BoolOp.Subtract);
+  return simplifyOffsetRings(banded);
+}
+
+/**
+ * Fast Path2D of the raw convex offset pieces (no DCEL boolean union).
+ * Intended for 60fps live drag preview using nonzero fill + Canvas2D clipping.
+ */
+export function offsetPreviewStripPath(
+  shape: OffsetShape,
+  distance: number,
+  outsideOnly: boolean,
+  options?: OffsetOptions,
+  shift?: Px,
+): Path2D | null {
+  if (!(distance >= MIN_DISTANCE)) return null;
+  const items = outsideOnly ? shape.items.filter((item) => item.area > 0) : shape.items;
+  if (items.length === 0) return null;
+  const polys = buildOffsetPolys(items, distance, options, true);
+  if (polys.length === 0) return null;
+
+  const sx = shift?.x ?? 0;
+  const sy = shift?.y ?? 0;
+  const path = new Path2D();
+  for (const poly of polys) {
+    if (poly.length < 3) continue;
+    path.moveTo(poly[0].x + sx, poly[0].y + sy);
+    for (let i = 1; i < poly.length; i++) {
+      path.lineTo(poly[i].x + sx, poly[i].y + sy);
+    }
+    path.closePath();
+  }
+  return path;
 }
 
 function contourLengths(pts: readonly Px[]): { edgeLen: number[]; perimeter: number } {
@@ -455,6 +493,21 @@ function buildOffsetPieces(
   distance: number,
   options?: OffsetOptions,
 ): Ring[] {
+  const polys = buildOffsetPolys(items, distance, options, false);
+  const rings: Ring[] = [];
+  for (const poly of polys) {
+    const ring = polygonRing(poly);
+    if (ring) rings.push(ring);
+  }
+  return rings;
+}
+
+function buildOffsetPolys(
+  items: readonly PreparedContour[],
+  distance: number,
+  options: OffsetOptions | undefined,
+  preview: boolean,
+): Px[][] {
   const style: OffsetOutlineStyle = options?.style === "straight" ? "straight" : "curvy";
   const bySharpness = options?.bySharpness === true;
   const wobble = options?.wobble === true;
@@ -474,9 +527,10 @@ function buildOffsetPieces(
   const wobbleMax = clampScale(options?.wobbleMax, 1.2);
 
   const modulated = bySharpness || wobble;
-  const pieces: Ring[] = [];
+  const decimateTol = preview ? DECIMATE_TOL * 1.6 : DECIMATE_TOL;
+  const polys: Px[][] = [];
   for (const item of items) {
-    const pts = modulated ? item.sampled : item.pts;
+    let pts: readonly Px[] = modulated ? item.sampled : item.pts;
     let radii: number[];
     if (modulated) {
       const n = pts.length;
@@ -524,25 +578,37 @@ function buildOffsetPieces(
             : smoothness;
       const maxSlope = 0.65 - effectiveSmooth * 0.4;
       relaxRadii(radii, item.edgeLen, maxSlope);
+
+      // Collapse collinear / linear-radius samples so straight runs use 1 capsule instead of 50.
+      const decimated = decimateSamples(pts, radii, decimateTol);
+      pts = decimated.pts;
+      radii = decimated.radii;
     } else {
       radii = new Array(pts.length).fill(distance);
     }
 
     if (style === "straight") {
-      buildStraightPieces(pts, radii, pieces);
+      buildStraightPieces(pts, radii, polys);
     } else {
-      buildCurvyPieces(pts, radii, pieces);
+      buildCurvyPieces(pts, radii, polys, preview);
     }
   }
-  return pieces;
+  return polys;
 }
 
 /**
  * Build one convex tapered capsule (hull of disk (a, rA) and disk (b, rB)) per edge.
  * Adjacent capsules share the full disk at every shared vertex, eliminating seams.
  */
-function buildCurvyPieces(pts: readonly Px[], radii: readonly number[], out: Ring[]): void {
+function buildCurvyPieces(
+  pts: readonly Px[],
+  radii: readonly number[],
+  out: Px[][],
+  preview: boolean,
+): void {
   const n = pts.length;
+  const sagitta = preview ? 1.1 : 0.65;
+  const maxCapAngle = preview ? Math.PI / 4 : Math.PI / 5;
   for (let i = 0; i < n; i++) {
     const a = pts[i];
     const b = pts[(i + 1) % n];
@@ -556,24 +622,23 @@ function buildCurvyPieces(pts: readonly Px[], radii: readonly number[], out: Rin
     const d = Math.hypot(dx, dy);
 
     const maxArcAngle = Math.max(
-      0.15,
+      0.2,
       Math.min(
-        Math.PI / 6,
-        maxR > 1 ? 2 * Math.acos(Math.max(-1, 1 - 0.35 / maxR)) : Math.PI / 6,
+        maxCapAngle,
+        maxR > 1 ? 2 * Math.acos(Math.max(-1, 1 - sagitta / maxR)) : maxCapAngle,
       ),
     );
 
     if (d < 1e-6 || Math.abs(rA - rB) >= d - 1e-4) {
       // One disk encloses the other: emit the larger disk.
       const center = rA >= rB ? a : b;
-      const steps = Math.max(8, Math.ceil((Math.PI * 2) / maxArcAngle));
+      const steps = Math.max(6, Math.ceil((Math.PI * 2) / maxArcAngle));
       const disk: Px[] = [];
       for (let s = 0; s < steps; s++) {
         const ang = (Math.PI * 2 * s) / steps;
         disk.push({ x: center.x + Math.cos(ang) * maxR, y: center.y + Math.sin(ang) * maxR });
       }
-      const ring = polygonRing(disk);
-      if (ring) out.push(ring);
+      out.push(disk);
       continue;
     }
 
@@ -604,15 +669,14 @@ function buildCurvyPieces(pts: readonly Px[], radii: readonly number[], out: Rin
         cap.push({ x: a.x + Math.cos(ang) * rA, y: a.y + Math.sin(ang) * rA });
       }
     }
-    const ring = polygonRing(cap);
-    if (ring) out.push(ring);
+    out.push(cap);
   }
 }
 
 /**
  * Build straight two-sided edge quads plus clamped miter corner wedges.
  */
-function buildStraightPieces(pts: readonly Px[], radii: readonly number[], out: Ring[]): void {
+function buildStraightPieces(pts: readonly Px[], radii: readonly number[], out: Px[][]): void {
   const n = pts.length;
   if (n < 3) return;
 
@@ -644,14 +708,12 @@ function buildStraightPieces(pts: readonly Px[], radii: readonly number[], out: 
     edges.push({ a, b, rA, rB, tx, ty, nx, ny });
 
     if (rA >= 0.05 || rB >= 0.05) {
-      const quad: Px[] = [
+      out.push([
         { x: a.x - nx * rA, y: a.y - ny * rA },
         { x: a.x + nx * rA, y: a.y + ny * rA },
         { x: b.x + nx * rB, y: b.y + ny * rB },
         { x: b.x - nx * rB, y: b.y - ny * rB },
-      ];
-      const ring = polygonRing(quad);
-      if (ring) out.push(ring);
+      ]);
     }
   }
 
@@ -684,14 +746,14 @@ function buildStraightPieces(pts: readonly Px[], radii: readonly number[], out: 
     if (bLen < 1e-6) {
       // 180-degree hairpin reversal: emit a flat cap extending MITER_LIMIT * r along prev tangent.
       const capLen = r * MITER_LIMIT;
-      const poly = ensureCW([
-        p0,
-        { x: p0.x + prev.tx * capLen, y: p0.y + prev.ty * capLen },
-        { x: p1.x + prev.tx * capLen, y: p1.y + prev.ty * capLen },
-        p1,
-      ]);
-      const ring = polygonRing(poly);
-      if (ring) out.push(ring);
+      out.push(
+        ensureCW([
+          p0,
+          { x: p0.x + prev.tx * capLen, y: p0.y + prev.ty * capLen },
+          { x: p1.x + prev.tx * capLen, y: p1.y + prev.ty * capLen },
+          p1,
+        ]),
+      );
       continue;
     }
 
@@ -720,9 +782,171 @@ function buildStraightPieces(pts: readonly Px[], radii: readonly number[], out: 
       poly = [anchor, p0, c0, c1, p1];
     }
 
-    const ring = polygonRing(ensureCW(poly));
-    if (ring) out.push(ring);
+    out.push(ensureCW(poly));
   }
+}
+
+/**
+ * Adaptive (x, y, r) RDP decimation for a closed contour.
+ * Collapses collinear / linear-radius runs while preserving corners and peaks.
+ */
+function decimateSamples(
+  pts: readonly Px[],
+  radii: readonly number[],
+  tol: number,
+): { pts: Px[]; radii: number[] } {
+  const n = pts.length;
+  if (n <= 4) return { pts: [...pts], radii: [...radii] };
+
+  // Split closed ring at vertex 0 and its farthest vertex so both halves simplify cleanly.
+  let split = Math.floor(n / 2);
+  let bestD2 = -1;
+  const p0 = pts[0];
+  for (let i = 1; i < n; i++) {
+    const dx = pts[i].x - p0.x;
+    const dy = pts[i].y - p0.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > bestD2) {
+      bestD2 = d2;
+      split = i;
+    }
+  }
+
+  const keep = new Uint8Array(n);
+  keep[0] = 1;
+  keep[split] = 1;
+
+  const rdpSpan = (indices: number[]) => {
+    const stack: Array<[number, number]> = [[0, indices.length - 1]];
+    while (stack.length > 0) {
+      const [lo, hi] = stack.pop()!;
+      if (hi - lo <= 1) continue;
+      const ia = indices[lo];
+      const ib = indices[hi];
+      const a = pts[ia];
+      const b = pts[ib];
+      const rA = radii[ia];
+      const rB = radii[ib];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len2 = dx * dx + dy * dy;
+
+      let maxErr = -1;
+      let maxIdx = -1;
+      for (let k = lo + 1; k < hi; k++) {
+        const idx = indices[k];
+        const p = pts[idx];
+        const t =
+          len2 < 1e-12
+            ? 0
+            : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+        const posErr = Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+        const radErr = Math.abs(radii[idx] - (rA + (rB - rA) * t));
+        const err = Math.max(posErr, radErr);
+        if (err > maxErr) {
+          maxErr = err;
+          maxIdx = k;
+        }
+      }
+      if (maxErr > tol && maxIdx > lo) {
+        keep[indices[maxIdx]] = 1;
+        stack.push([lo, maxIdx], [maxIdx, hi]);
+      }
+    }
+  };
+
+  const firstHalf: number[] = [];
+  for (let i = 0; i <= split; i++) firstHalf.push(i);
+  const secondHalf: number[] = [];
+  for (let i = split; i < n; i++) secondHalf.push(i);
+  secondHalf.push(0);
+
+  rdpSpan(firstHalf);
+  rdpSpan(secondHalf);
+
+  const outPts: Px[] = [];
+  const outRadii: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (keep[i]) {
+      outPts.push(pts[i]);
+      outRadii.push(radii[i]);
+    }
+  }
+  return outPts.length >= 3 ? { pts: outPts, radii: outRadii } : { pts: [...pts], radii: [...radii] };
+}
+
+/**
+ * Convert dense polygonalized DCEL offset rings into clean, minimal cubic/line Rings.
+ * Existing curved (Q/C) segments from original art are preserved untouched so inner
+ * edges never pull away from existing shapes.
+ */
+function simplifyOffsetRings(rings: readonly Ring[]): Ring[] {
+  const out: Ring[] = [];
+  for (const ring of rings) {
+    out.push(simplifyOffsetRing(ring));
+  }
+  return out;
+}
+
+function simplifyOffsetRing(ring: Ring): Ring {
+  const segs = ring.segs;
+  if (segs.length < 4) return ring;
+
+  const allLines = segs.every((s) => s.kind === "L");
+  if (allLines) {
+    const pts: Px[] = [ring.start];
+    for (let i = 0; i < segs.length - 1; i++) pts.push(segs[i].to);
+    if (pts.length < 4) return ring;
+    const cubics = fitCubics(pts, { tolerance: FIT_TOL, closed: true, cornerAngleDeg: 35 });
+    if (cubics.length === 0) return ring;
+    const fitted = cubics.map(cubicToSeg);
+    if (fitted.length >= segs.length) return ring;
+    return { start: cubics[0].p0, segs: fitted };
+  }
+
+  // Mixed ring: preserve existing Q/C segments verbatim and fit contiguous runs of L segments.
+  const newSegs: Seg[] = [];
+  let cursor = ring.start;
+  let i = 0;
+  while (i < segs.length) {
+    if (segs[i].kind !== "L") {
+      newSegs.push(segs[i]);
+      cursor = segs[i].to;
+      i++;
+      continue;
+    }
+    const runStart = i;
+    const runPts: Px[] = [cursor];
+    while (i < segs.length && segs[i].kind === "L") {
+      runPts.push(segs[i].to);
+      cursor = segs[i].to;
+      i++;
+    }
+    const runLen = i - runStart;
+    if (runLen < 3) {
+      for (let k = runStart; k < i; k++) newSegs.push(segs[k]);
+    } else {
+      const cubics = fitCubics(runPts, { tolerance: FIT_TOL, closed: false, cornerAngleDeg: 35 });
+      if (cubics.length > 0 && cubics.length < runLen) {
+        for (const c of cubics) newSegs.push(cubicToSeg(c));
+      } else {
+        for (let k = runStart; k < i; k++) newSegs.push(segs[k]);
+      }
+    }
+  }
+  return newSegs.length > 0 ? { start: ring.start, segs: newSegs } : ring;
+}
+
+function cubicToSeg(span: CubicSpan): Seg {
+  const c1 = { x: span.p0.x + span.handleOut.x, y: span.p0.y + span.handleOut.y };
+  const c2 = { x: span.p3.x + span.handleIn.x, y: span.p3.y + span.handleIn.y };
+  if (
+    pointLineDist(c1, span.p0, span.p3) < 0.15 &&
+    pointLineDist(c2, span.p0, span.p3) < 0.15
+  ) {
+    return { kind: "L", to: span.p3 };
+  }
+  return { kind: "C", c1, c2, to: span.p3 };
 }
 
 function ensureCW(poly: Px[]): Px[] {
