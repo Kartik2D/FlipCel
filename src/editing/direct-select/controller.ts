@@ -766,25 +766,28 @@ export class DirectSelectController {
   // Vertex operations
   // ------------------------------------------------------------
 
-  /** Edges touching `v` in the current map. */
-  private incident(art: VectorLayer, v: Px): KernelEdge[] {
-    return art.edges().filter((e) => same(e.a, v) || same(e.b, v));
-  }
-
-  /** Collapse each picked vertex onto a neighbour, removing it. */
+  /** Delete all picked vertices cleanly in a single kernel operation. */
   deletePickedVertices(): void {
     const art = this.art();
     if (!art || this.picked.size === 0) return;
-    let changed = false;
-    for (const v of this.picked.values()) {
-      const inc = this.incident(art, v);
-      if (inc.length === 0) continue;
-      const e = inc[0];
-      const target = same(e.a, v) ? e.b : e.a;
-      if (art.moveVertex(v, target)) changed = true;
-    }
+    const changed = art.deleteVertices([...this.picked.values()]);
     this.picked.clear();
-    if (changed) this.commitEdit();
+    if (changed) {
+      if (art.isEmpty()) {
+        this.hideShapes();
+      } else if (this.shown.size > 0) {
+        const live = new Set(art.vertices().map(key));
+        let pruned = false;
+        for (const k of [...this.shown]) {
+          if (!live.has(k)) {
+            this.shown.delete(k);
+            pruned = true;
+          }
+        }
+        if (pruned) this.shownVersion++;
+      }
+      this.commitEdit();
+    }
     this.publish();
     this.drawUI();
   }

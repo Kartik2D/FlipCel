@@ -8,6 +8,7 @@ export const vectormap_bounds: (a: number) => [number, number];
 export const vectormap_clone: (a: number) => number;
 export const vectormap_contours: (a: number) => [number, number];
 export const vectormap_curveEdge: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
+export const vectormap_deleteVertices: (a: number, b: number, c: number) => number;
 export const vectormap_digest: (a: number) => bigint;
 export const vectormap_edgeTwips: (a: number) => [number, number];
 export const vectormap_edges: (a: number) => [number, number];

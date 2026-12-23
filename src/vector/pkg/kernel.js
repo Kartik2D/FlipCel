@@ -62,6 +62,17 @@ export class VectorMap {
         return ret !== 0;
     }
     /**
+     * Flat `[x0, y0, x1, y1, ...]` twips; deletes vertices cleanly in batch.
+     * @param {Int32Array | number[]} verts
+     * @returns {boolean}
+     */
+    deleteVertices(verts) {
+        const ptr0 = passArray32ToWasm0(verts, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.vectormap_deleteVertices(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
      * @returns {bigint}
      */
     digest() {

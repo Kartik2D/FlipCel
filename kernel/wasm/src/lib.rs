@@ -207,6 +207,13 @@ impl VectorMap {
         self.map.move_vertices(&moves)
     }
 
+    /// Flat `[x0, y0, x1, y1, ...]` twips; deletes vertices cleanly in batch.
+    #[wasm_bindgen(js_name = deleteVertices)]
+    pub fn delete_vertices(&mut self, verts: &[i32]) -> bool {
+        let verts: Vec<(i32, i32)> = verts.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+        self.map.delete_vertices(&verts)
+    }
+
     #[wasm_bindgen(js_name = curveEdge)]
     #[allow(clippy::too_many_arguments)]
     pub fn curve_edge(&mut self, ax: i32, ay: i32, bx: i32, by: i32, has_ctrl: bool, cx: i32, cy: i32, tx: i32, ty: i32) -> bool {

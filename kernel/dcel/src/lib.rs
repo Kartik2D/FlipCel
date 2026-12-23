@@ -428,6 +428,313 @@ impl Map {
         accepted
     }
 
+    /// Delete a set of vertices from the map in clean topological passes:
+    /// 1. If every vertex is picked, clear the map.
+    /// 2. Erase any bounded filled face whose outer-cycle vertices are all picked.
+    /// 3. Drop closed cycles of degree-2 picked vertices and bridge open chains
+    ///    of degree-2 picked vertices with a single straight edge.
+    /// 4. Collapse any remaining picked junctions (degree >= 3) onto their
+    ///    nearest unpicked neighbor in a single rebuild (dropping disconnected
+    ///    picked-only components).
+    pub fn delete_vertices(&mut self, verts: &[P]) -> bool {
+        use std::collections::{HashMap, HashSet, VecDeque};
+
+        let live: HashSet<P> = self.verts.iter().copied().collect();
+        let mut picked: HashSet<P> = verts.iter().copied().filter(|p| live.contains(p)).collect();
+        if picked.is_empty() {
+            return false;
+        }
+        if picked.len() == self.verts.len() {
+            *self = Map::new();
+            return true;
+        }
+
+        let mut changed = false;
+
+        // Pass 1: erase any bounded filled face whose entire outer boundary is picked.
+        let mut erased_face = vec![false; self.faces.len()];
+        let mut any_erased = false;
+        for (fi, face) in self.faces.iter().enumerate().skip(1) {
+            if face.fill == EMPTY {
+                continue;
+            }
+            let Some(start) = face.outer else {
+                continue;
+            };
+            let mut all_picked = true;
+            let mut edge = start;
+            for _ in 0..=self.halfs.len() {
+                let v = self.verts[self.halfs[edge as usize].origin as usize];
+                if !picked.contains(&v) {
+                    all_picked = false;
+                    break;
+                }
+                edge = self.halfs[edge as usize].next;
+                if edge == start || edge == build::NONE {
+                    break;
+                }
+            }
+            if all_picked {
+                erased_face[fi] = true;
+                any_erased = true;
+            }
+        }
+        if any_erased {
+            let mut pieces = Vec::with_capacity(self.halfs.len() / 2);
+            for pair in self.halfs.chunks(2) {
+                let a = self.verts[pair[0].origin as usize];
+                let b = self.verts[pair[1].origin as usize];
+                if a == b {
+                    continue;
+                }
+                let fa = pair[0].face as usize;
+                let fb = pair[1].face as usize;
+                let la = if erased_face[fa] { EMPTY } else { pair[0].fill };
+                let lb = if erased_face[fb] { EMPTY } else { pair[1].fill };
+                let stroke = if la == EMPTY && lb == EMPTY && picked.contains(&a) && picked.contains(&b) {
+                    None
+                } else {
+                    pair[0].stroke.or(pair[1].stroke)
+                };
+                if la == EMPTY && lb == EMPTY && stroke.is_none() {
+                    continue;
+                }
+                pieces.push(Piece {
+                    a,
+                    b,
+                    ctrl: pair[0].ctrl.or(pair[1].ctrl),
+                    under: Some((la, lb)),
+                    top: None,
+                    wind: [0, 0],
+                    stroke,
+                    fresh: false,
+                });
+            }
+            *self = assemble(pieces, Overlay::None);
+            changed = true;
+            let live_after: HashSet<P> = self.verts.iter().copied().collect();
+            picked.retain(|p| live_after.contains(p));
+            if picked.is_empty() {
+                return true;
+            }
+            if picked.len() == self.verts.len() {
+                *self = Map::new();
+                return true;
+            }
+        }
+
+        // Pass 2: drop closed cycles of degree-2 picked vertices and bridge open
+        // chains of degree-2 picked vertices in one rebuild.
+        {
+            let pieces = self.to_pieces();
+            let mut adj: HashMap<P, Vec<usize>> = HashMap::with_capacity(self.verts.len());
+            for (i, p) in pieces.iter().enumerate() {
+                adj.entry(p.a).or_default().push(i);
+                adj.entry(p.b).or_default().push(i);
+            }
+            let is_deg2_picked =
+                |p: P| picked.contains(&p) && adj.get(&p).is_some_and(|list| list.len() == 2);
+            let other = |idx: usize, from: P| {
+                let p = pieces[idx];
+                if p.a == from { p.b } else { p.a }
+            };
+
+            let mut visited = vec![false; pieces.len()];
+            let mut removed = vec![false; pieces.len()];
+            let mut fresh = Vec::new();
+
+            // Iterate in deterministic vertex order.
+            for &v in &self.verts {
+                if !is_deg2_picked(v) {
+                    continue;
+                }
+                let inc = &adj[&v];
+                let (e0, e1) = (inc[0], inc[1]);
+                if visited[e0] || visited[e1] {
+                    continue;
+                }
+
+                // Walk one direction from `v` along `first_edge`.
+                let walk = |first_edge: usize| -> (Vec<usize>, P, bool) {
+                    let mut chain_edges = Vec::new();
+                    let mut prev = v;
+                    let mut edge = first_edge;
+                    loop {
+                        chain_edges.push(edge);
+                        let next_v = other(edge, prev);
+                        if next_v == v {
+                            return (chain_edges, v, true);
+                        }
+                        if !is_deg2_picked(next_v) {
+                            return (chain_edges, next_v, false);
+                        }
+                        let pair = &adj[&next_v];
+                        edge = if pair[0] == edge { pair[1] } else { pair[0] };
+                        prev = next_v;
+                    }
+                };
+
+                let (fwd_edges, fwd_end, closed) = walk(e0);
+                if closed {
+                    for idx in fwd_edges {
+                        visited[idx] = true;
+                        removed[idx] = true;
+                    }
+                    continue;
+                }
+
+                let (mut back_edges, back_end, _) = walk(e1);
+                back_edges.reverse();
+                let mut all_edges = back_edges;
+                all_edges.extend(fwd_edges);
+
+                let mut under: Option<(u32, u32)> = None;
+                let mut stroke: Option<u32> = None;
+                let mut cur = back_end;
+                for &idx in &all_edges {
+                    visited[idx] = true;
+                    removed[idx] = true;
+                    let piece = pieces[idx];
+                    let oriented = piece
+                        .under
+                        .map(|(l, r)| if piece.a == cur { (l, r) } else { (r, l) });
+                    if under.is_none() {
+                        under = oriented;
+                    }
+                    stroke = stroke.or(piece.stroke);
+                    cur = other(idx, cur);
+                }
+
+                if back_end != fwd_end {
+                    fresh.push(Piece {
+                        a: back_end,
+                        b: fwd_end,
+                        ctrl: None,
+                        under,
+                        top: None,
+                        wind: [0, 0],
+                        stroke,
+                        fresh: true,
+                    });
+                }
+            }
+
+            if removed.iter().any(|&r| r) {
+                let mut kept: Vec<Piece> = pieces
+                    .into_iter()
+                    .zip(&removed)
+                    .filter(|(_, r)| !**r)
+                    .map(|(p, _)| p)
+                    .collect();
+                kept.append(&mut fresh);
+                *self = assemble(kept, Overlay::None);
+                changed = true;
+                let live_after: HashSet<P> = self.verts.iter().copied().collect();
+                picked.retain(|p| live_after.contains(p));
+                if picked.is_empty() {
+                    return true;
+                }
+                if picked.len() == self.verts.len() {
+                    *self = Map::new();
+                    return true;
+                }
+            }
+        }
+
+        // Pass 3: collapse any remaining picked junctions (degree >= 3) onto their
+        // nearest unpicked neighbor in a single batch; drop picked-only components.
+        {
+            let mut pieces = self.to_pieces();
+            let mut adj: HashMap<P, Vec<P>> = HashMap::with_capacity(self.verts.len());
+            for p in &pieces {
+                adj.entry(p.a).or_default().push(p.b);
+                adj.entry(p.b).or_default().push(p.a);
+            }
+
+            let mut moves: HashMap<P, P> = HashMap::new();
+            let mut drop_verts: HashSet<P> = HashSet::new();
+
+            for &v in &self.verts {
+                if !picked.contains(&v) {
+                    continue;
+                }
+                // BFS through picked vertices to find the nearest unpicked neighbor.
+                let mut seen: HashSet<P> = HashSet::new();
+                let mut queue: VecDeque<(P, usize)> = VecDeque::new();
+                seen.insert(v);
+                queue.push_back((v, 0));
+                let mut best_depth: Option<usize> = None;
+                let mut best_target: Option<(i64, P)> = None;
+
+                while let Some((cur, depth)) = queue.pop_front() {
+                    if let Some(bd) = best_depth {
+                        if depth >= bd {
+                            continue;
+                        }
+                    }
+                    let Some(neighbors) = adj.get(&cur) else {
+                        continue;
+                    };
+                    for &n in neighbors {
+                        if !picked.contains(&n) {
+                            let d = sub(n, v);
+                            let d2 = d.0 * d.0 + d.1 * d.1;
+                            let cand = (d2, n);
+                            if best_target.is_none_or(|b| cand < b) {
+                                best_target = Some(cand);
+                                best_depth = Some(depth + 1);
+                            }
+                        } else if seen.insert(n) {
+                            queue.push_back((n, depth + 1));
+                        }
+                    }
+                }
+
+                if let Some((_, target)) = best_target {
+                    moves.insert(v, target);
+                } else {
+                    drop_verts.insert(v);
+                }
+            }
+
+            if !moves.is_empty() || !drop_verts.is_empty() {
+                pieces.retain(|p| !drop_verts.contains(&p.a) && !drop_verts.contains(&p.b));
+                for piece in &mut pieces {
+                    let da = moves.get(&piece.a).map(|&to| sub(to, piece.a));
+                    let db = moves.get(&piece.b).map(|&to| sub(to, piece.b));
+                    if da.is_none() && db.is_none() {
+                        continue;
+                    }
+                    if let Some(d) = da {
+                        piece.a = (piece.a.0 + d.0 as i32, piece.a.1 + d.1 as i32);
+                    }
+                    if let Some(d) = db {
+                        piece.b = (piece.b.0 + d.0 as i32, piece.b.1 + d.1 as i32);
+                    }
+                    if let Some(c) = piece.ctrl {
+                        let (sx, sy) = [da, db]
+                            .into_iter()
+                            .flatten()
+                            .fold((0i64, 0i64), |acc, d| (acc.0 + d.0, acc.1 + d.1));
+                        let moved = ((sx + sx.signum()) / 2, (sy + sy.signum()) / 2);
+                        let c = (c.0 + moved.0 as i32, c.1 + moved.1 as i32);
+                        piece.ctrl = if near_chord(piece.a, piece.b, c) {
+                            None
+                        } else {
+                            Some(c)
+                        };
+                    }
+                    piece.fresh = true;
+                }
+                pieces.retain(|piece| piece.a != piece.b);
+                *self = assemble(pieces, Overlay::None);
+                changed = true;
+            }
+        }
+
+        changed
+    }
+
     /// Delete one edge. The faces on either side merge; the first label the
     /// flood reaches wins.
     pub fn remove_edge(&mut self, a: P, b: P, ctrl: Option<P>) -> bool {

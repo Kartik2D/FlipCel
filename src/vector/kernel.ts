@@ -501,6 +501,23 @@ export class VectorLayer {
     return ok;
   }
 
+  /**
+   * Delete vertices cleanly in batch: erases wholly-picked faces/components,
+   * bridges open degree-2 chains, drops closed picked cycles, and collapses
+   * any remaining junctions onto unpicked neighbors.
+   */
+  deleteVertices(verts: readonly Px[]): boolean {
+    if (verts.length === 0) return false;
+    const flat = new Int32Array(verts.length * 2);
+    verts.forEach((p, i) => {
+      flat[i * 2] = tw(p.x);
+      flat[i * 2 + 1] = tw(p.y);
+    });
+    const ok = this.map.deleteVertices(flat);
+    if (ok) this.invalidate();
+    return ok;
+  }
+
   /** Replace an edge's control point (`null` straightens it). */
   curveEdge(edge: KernelEdge, ctrl: Px | null): boolean {
     const ok = this.map.curveEdge(

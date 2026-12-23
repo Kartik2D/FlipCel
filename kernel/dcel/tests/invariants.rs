@@ -1171,3 +1171,81 @@ fn silhouette_matches_union_of_touching_faces_and_holes() {
     assert_eq!(at(&check_map, 100, 50), EMPTY);
     assert_eq!(at(&check_map, -10, 50), EMPTY);
 }
+
+#[test]
+fn delete_vertices_erases_all_overlapping_shapes_cleanly() {
+    let mut map = Map::new();
+    // Three overlapping shapes (like multiple crossing brush strokes).
+    paint(&mut map, sq(0, 0, 200, 120), 1);
+    paint(&mut map, sq(80, 40, 280, 200), 2);
+    paint(&mut map, sq(40, 100, 220, 260), 3);
+    let all = map.vertices().to_vec();
+    assert!(map.delete_vertices(&all));
+    check(&map);
+    assert!(map.is_empty(), "deleting all vertices must leave map empty");
+}
+
+#[test]
+fn delete_vertices_erases_selected_overlapping_group_leaving_unselected_intact() {
+    let mut map = Map::new();
+    // Overlapping cluster on the left + separate untouched square on the right.
+    paint(&mut map, sq(0, 0, 120, 120), 1);
+    paint(&mut map, sq(60, 60, 180, 180), 2);
+    paint(&mut map, sq(400, 0, 500, 100), 3);
+    let left_verts: Vec<P> = map
+        .vertices()
+        .iter()
+        .copied()
+        .filter(|p| p.0 < 300)
+        .collect();
+    assert!(map.delete_vertices(&left_verts));
+    check(&map);
+    assert_eq!(at(&map, 30, 30), EMPTY);
+    assert_eq!(at(&map, 100, 100), EMPTY);
+    assert_eq!(at(&map, 150, 150), EMPTY);
+    assert_eq!(at(&map, 450, 50), 3);
+    assert_eq!(map.vertex_count(), 4);
+}
+
+#[test]
+fn delete_vertices_removes_hole_and_closes_fill() {
+    let mut map = Map::new();
+    paint(&mut map, sq(0, 0, 200, 200), 1);
+    map.paint(&[sq(60, 60, 140, 140)], EMPTY, Mode::Erase);
+    assert_eq!(at(&map, 100, 100), EMPTY);
+    let hole_verts: Vec<P> = map
+        .vertices()
+        .iter()
+        .copied()
+        .filter(|p| p.0 > 0 && p.0 < 200 && p.1 > 0 && p.1 < 200)
+        .collect();
+    assert_eq!(hole_verts.len(), 4);
+    assert!(map.delete_vertices(&hole_verts));
+    check(&map);
+    assert_eq!(at(&map, 100, 100), 1, "hole should fill in when deleted");
+    assert_eq!(map.vertex_count(), 4);
+}
+
+#[test]
+fn delete_vertices_bridges_partial_chain_and_preserves_fill() {
+    let mut map = Map::new();
+    paint(&mut map, sq(0, 0, 100, 100), 1);
+    assert!(map.delete_vertices(&[(100, 0)]));
+    check(&map);
+    assert_eq!(map.vertex_count(), 3);
+    assert_eq!(at(&map, 20, 80), 1);
+    assert_eq!(at(&map, 80, 20), EMPTY);
+}
+
+#[test]
+fn delete_vertices_collapses_single_junction_without_shards() {
+    let mut map = Map::new();
+    // Two touching squares sharing (100, 0) and (100, 100).
+    paint(&mut map, sq(0, 0, 100, 100), 1);
+    paint(&mut map, sq(100, 0, 200, 100), 2);
+    assert!(map.delete_vertices(&[(100, 0)]));
+    check(&map);
+    assert!(!map.has_vertex((100, 0)));
+    assert_eq!(at(&map, 20, 80), 1);
+    assert_eq!(at(&map, 180, 80), 2);
+}

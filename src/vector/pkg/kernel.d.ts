@@ -15,6 +15,10 @@ export class VectorMap {
      */
     contours(): Float32Array;
     curveEdge(ax: number, ay: number, bx: number, by: number, has_ctrl: boolean, cx: number, cy: number, tx: number, ty: number): boolean;
+    /**
+     * Flat `[x0, y0, x1, y1, ...]` twips; deletes vertices cleanly in batch.
+     */
+    deleteVertices(verts: Int32Array | number[]): boolean;
     digest(): bigint;
     /**
      * Every edge in twips: `ax, ay, bx, by, hasCtrl, cx, cy`.
@@ -128,6 +132,7 @@ export interface InitOutput {
     readonly vectormap_clone: (a: number) => number;
     readonly vectormap_contours: (a: number) => [number, number];
     readonly vectormap_curveEdge: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
+    readonly vectormap_deleteVertices: (a: number, b: number, c: number) => number;
     readonly vectormap_digest: (a: number) => bigint;
     readonly vectormap_edgeTwips: (a: number) => [number, number];
     readonly vectormap_edges: (a: number) => [number, number];
