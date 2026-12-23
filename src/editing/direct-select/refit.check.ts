@@ -242,6 +242,25 @@ function tracedLoop(): VectorLayer {
   check("simplify drops corners", loose[0].segs.length < ring.segs.length, `${ring.segs.length} -> ${loose[0].segs.length}`);
   check("simplify emits cubics", loose[0].segs.every((s) => s.kind === "C"));
   check("simplify stays closed", loose[0].segs[loose[0].segs.length - 1].to.x === ring.start.x && loose[0].segs[loose[0].segs.length - 1].to.y === ring.start.y);
+
+  // Default sub-pixel tolerance (0.5px): Newton-Raphson must still run (tol * 4, not tol * tol).
+  const tight = simplifyRings([ring], 0.5);
+  check("simplify at 0.5px stays lean", tight[0].segs.length <= 8, `${ring.segs.length} -> ${tight[0].segs.length}`);
+
+  // Single-corner teardrop: the one sharp tip must stay intact as the ring's start/end corner.
+  const tip: Px = { x: 200, y: 60 };
+  const dropPts: Px[] = [tip];
+  for (let i = 0; i <= 24; i++) {
+    const a = -0.25 * Math.PI + (i / 24) * 1.5 * Math.PI;
+    dropPts.push({ x: 200 + 60 * Math.cos(a), y: 200 + 60 * Math.sin(a) });
+  }
+  const dropRing = { start: dropPts[0], segs: dropPts.slice(1).map((p) => ({ kind: "L" as const, to: p })) };
+  const dropSimp = simplifyRings([dropRing], 0.5)[0];
+  check(
+    "single-corner ring preserves sharp tip",
+    dropSimp.start.x === tip.x && dropSimp.start.y === tip.y && dropSimp.segs.length < dropRing.segs.length,
+    `start=(${dropSimp.start.x},${dropSimp.start.y}), segs=${dropRing.segs.length} -> ${dropSimp.segs.length}`,
+  );
 }
 
 // DirectSelectController: single-click shows vertices, double-click selects all vertices of that shape.

@@ -153,7 +153,11 @@ export class ToolSession {
   ): Promise<void> {
     const { deps } = this;
     try {
-      const svg = await deps.tracer.trace(deps.getPixelCanvas());
+      // Disable potrace's curve-merging simplification so fit-curve.ts is the
+      // single simplifier for traced strokes (matching Direct Select Simplify).
+      const svg = await deps.tracer.trace(deps.getPixelCanvas(), {
+        opticurve: false,
+      });
       if (!svg) {
         deps.pixelCanvasManager.clear();
         return;

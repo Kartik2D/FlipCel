@@ -70,7 +70,7 @@ function fitRange(pts: Px[], first: number, last: number, t0: Px, t1: Px, tol: n
     return;
   }
   // Try a few Newton-Raphson reparameterisations before splitting.
-  if (err < tol * tol && depth < 32) {
+  if (err < tol * 4 && depth < 32) {
     for (let i = 0; i < 4; i++) {
       u = reparameterize(pts, first, u, bez);
       bez = generate(pts, first, last, u, t0, t1);
@@ -250,7 +250,7 @@ function simplifyRing(ring: Ring, tol: number): Ring {
   let cubics: CubicSeg[] = [];
   let startPt = first;
 
-  if (corners.length >= 2) {
+  if (corners.length >= 1) {
     // Rotate polyline so span 0 starts and ends on a sharp corner.
     const n = pts.length - 1;
     const c0 = corners[0]!;
