@@ -4,6 +4,7 @@ import { type ToolId, getTool } from "../../tools/registry";
 import { paintModeAccent } from "../../tools/paint-mode";
 import { toolStore, toolSettingsStore, StoreController } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
+import { dockManager } from "../dock/dock-manager";
 import { phosphorIcon } from "../icons/phosphor";
 import { helpIdForTool } from "../help/catalog";
 import type { FlipCelToolSettingsPanel } from "./tool-settings-panel";
@@ -284,8 +285,14 @@ export class FlipCelToolsPanel extends FloatingPanel {
       const panel = document.getElementById(
         "tool-settings-panel",
       ) as FlipCelToolSettingsPanel | null;
-      if (panel && panel.style.display !== "none") panel.hidePanel();
-      else this.openToolSettings();
+      if (panel && panel.style.display !== "none") {
+        // Don't auto-close/undock Tool Options when it is docked in the workspace.
+        if (!panel.docked && !dockManager.isPanelDocked("tool-settings-panel")) {
+          panel.hidePanel();
+        }
+      } else {
+        this.openToolSettings();
+      }
       return;
     }
 

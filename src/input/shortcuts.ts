@@ -36,7 +36,8 @@ export type EditActionId =
   | "edit.redo"
   | "edit.playToggle"
   | "edit.delete"
-  | "edit.toSymbol";
+  | "edit.toSymbol"
+  | "edit.togglePanels";
 export type ModActionId =
   | "mod.paintMode"
   | "mod.wheelPan"
@@ -86,6 +87,7 @@ export function getShortcutActions(): ShortcutActionMeta[] {
     { id: "edit.playToggle", label: "Play / Pause", group: "edit" },
     { id: "edit.delete", label: "Delete selection", group: "edit" },
     { id: "edit.toSymbol", label: "Convert to Symbol", group: "edit" },
+    { id: "edit.togglePanels", label: "Hide / Show panels", group: "edit" },
     { id: "mod.paintMode", label: "Paint mode toggle", group: "modifiers" },
     { id: "mod.wheelPan", label: "Wheel pan", group: "modifiers" },
     { id: "mod.constrainMove", label: "Constrain move", group: "modifiers" },
@@ -121,6 +123,7 @@ export function getDefaultBindings(): ShortcutBindings {
   bindings["edit.playToggle"] = { kind: "chord", key: "space" };
   bindings["edit.delete"] = { kind: "chord", key: "delete" };
   bindings["edit.toSymbol"] = { kind: "chord", key: "f8" };
+  bindings["edit.togglePanels"] = { kind: "chord", key: "tab" };
   bindings["mod.paintMode"] = { kind: "modifier", modifier: "ctrl" };
   bindings["mod.wheelPan"] = { kind: "modifier", modifier: "shift" };
   bindings["mod.constrainMove"] = { kind: "modifier", modifier: "shift" };
@@ -209,13 +212,15 @@ export function formatChord(binding: ChordBinding): string {
   const keyLabel =
     binding.key === "space"
       ? "Space"
-      : binding.key === "delete"
-        ? "Delete"
-        : binding.key === "backspace"
-          ? "Backspace"
-          : binding.key.length === 1
-            ? binding.key.toUpperCase()
-            : binding.key;
+      : binding.key === "tab"
+        ? "Tab"
+        : binding.key === "delete"
+          ? "Delete"
+          : binding.key === "backspace"
+            ? "Backspace"
+            : binding.key.length === 1
+              ? binding.key.toUpperCase()
+              : binding.key;
   parts.push(keyLabel);
   return parts.join(mac ? "" : "+");
 }
@@ -289,6 +294,7 @@ export function matchChordAction(
     "edit.playToggle",
     "edit.delete",
     "edit.toSymbol",
+    "edit.togglePanels",
     ...tools.map((t) => toolActionId(t.id)),
   ];
   for (const id of order) {

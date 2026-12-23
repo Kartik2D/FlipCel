@@ -284,22 +284,15 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       return html`
         <label>
           <span>${label}</span>
-          <select
+          <flipcel-dropdown
             .value=${selected}
-            @change=${(e: Event) =>
-              this.updateSetting(
-                toolId,
-                key,
-                (e.target as HTMLSelectElement).value,
-              )}
-          >
-            ${def.options.map(
-              (opt) =>
-                html`<option value=${opt} ?selected=${selected === opt}>
-                  ${this.formatLabel(opt)}
-                </option>`,
-            )}
-          </select>
+            .options=${def.options.map((opt) => ({
+              value: opt,
+              label: this.formatLabel(opt),
+            }))}
+            @change=${(e: CustomEvent<{ value: string }>) =>
+              this.updateSetting(toolId, key, e.detail.value)}
+          ></flipcel-dropdown>
         </label>
       `;
     }
@@ -491,27 +484,18 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
               ? html`
                   <label>
                     <span>Animation</span>
-                    <select
+                    <flipcel-dropdown
                       .value=${String(session.animationIndex)}
-                      @change=${(e: Event) =>
-                        setStamp3dAnimation(
-                          parseInt((e.target as HTMLSelectElement).value, 10),
-                        )}
-                    >
-                      <option value="-1" ?selected=${session.animationIndex === -1}>
-                        Static Pose
-                      </option>
-                      ${anims.map(
-                        (a, i) => html`
-                          <option
-                            value=${String(i)}
-                            ?selected=${session.animationIndex === i}
-                          >
-                            ${a.name || `Animation ${i + 1}`}
-                          </option>
-                        `,
-                      )}
-                    </select>
+                      .options=${[
+                        { value: "-1", label: "Static Pose" },
+                        ...anims.map((a, i) => ({
+                          value: String(i),
+                          label: a.name || `Animation ${i + 1}`,
+                        })),
+                      ]}
+                      @change=${(e: CustomEvent<{ value: string }>) =>
+                        setStamp3dAnimation(parseInt(e.detail.value, 10))}
+                    ></flipcel-dropdown>
                   </label>
                   ${session.animationIndex >= 0 && session.animFrameCount > 1
                     ? html`
@@ -580,10 +564,28 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     return html`
       <label>
         <span>Font</span>
-        <select
+        <flipcel-dropdown
           .value=${selected}
-          @change=${(e: Event) => {
-            const value = (e.target as HTMLSelectElement).value;
+          .groups=${[
+            {
+              options: ARTISTIC_TEXT_FONTS.map((f) => ({
+                value: f.family,
+                label: f.label,
+              })),
+            },
+            {
+              divider: true,
+              options: [
+                {
+                  value: ARTISTIC_TEXT_FONT_FILE,
+                  label: isPreset ? "From file…" : current.label,
+                  subtle: isPreset,
+                },
+              ],
+            },
+          ]}
+          @select=${(e: CustomEvent<{ value: string }>) => {
+            const value = e.detail.value;
             if (value === ARTISTIC_TEXT_FONT_FILE) {
               void pickAndLoadArtisticTextFont().catch((err) => {
                 console.error("Font load failed:", err);
@@ -594,20 +596,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
               console.error("Font load failed:", err);
             });
           }}
-        >
-          ${ARTISTIC_TEXT_FONTS.map(
-            (f) =>
-              html`<option value=${f.family} ?selected=${selected === f.family}>
-                ${f.label}
-              </option>`,
-          )}
-          <option
-            value=${ARTISTIC_TEXT_FONT_FILE}
-            ?selected=${selected === ARTISTIC_TEXT_FONT_FILE}
-          >
-            ${isPreset ? "From file…" : current.label}
-          </option>
-        </select>
+        ></flipcel-dropdown>
       </label>
     `;
   }
@@ -758,6 +747,29 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       if (toolSettings.style !== "stroke") {
         schemaKeys = schemaKeys.filter(
           (key) => key !== "width" && key !== "scaleWithStage",
+        );
+      }
+    }
+
+    if (currentToolId === "offset") {
+      if (!toolSettings.bySharpness) {
+        schemaKeys = schemaKeys.filter(
+          (key) =>
+            key !== "minThickness" &&
+            key !== "maxThickness" &&
+            key !== "smoothness" &&
+            key !== "inverse",
+        );
+      }
+      if (!toolSettings.wobble) {
+        schemaKeys = schemaKeys.filter(
+          (key) =>
+            key !== "wobbleFrequency" &&
+            key !== "wobbleRegularity" &&
+            key !== "wobbleStart" &&
+            key !== "wobbleSmoothness" &&
+            key !== "wobbleMin" &&
+            key !== "wobbleMax",
         );
       }
     }

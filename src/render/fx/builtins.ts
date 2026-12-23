@@ -101,7 +101,7 @@ export interface BuiltinGpuPass {
   code: string;
   /** Sample the texture the previous pass read, so a blur can keep the sharp image. */
   samplePrevInput?: boolean;
-  /** Sample the image saved by `holdSource`. Outline's last pass reads this. */
+  /** Sample the image saved by `holdSource`. */
   sampleSource?: boolean;
   /** Copy this pass's input for a later `sampleSource` pass. */
   holdSource?: boolean;
@@ -128,8 +128,6 @@ export function expandBuiltinPasses(
     if (paramNum(params.u_blur, 6) < 0.15) return [{ code: SHADOW_HARD }];
     return [{ code: SHADOW_BLUR_H }, { code: SHADOW_BLUR_V, samplePrevInput: true }];
   }
-  // Outline is stroked from the vector contour in the renderer. No pixel pass.
-  if (shaderId === "outline") return [];
   return null;
 }
 
@@ -227,35 +225,6 @@ vec4 effect(vec2 uv) {
   float ang = radians(u_angle);
   vec2 off = worldPxToUv(vec2(cos(ang), sin(ang)) * u_distance);
   return compositeShadow(texture(u_tex, uv), shadeAlpha(blurDisk(uv - off, max(u_blur, 0.0)).a));
-}`,
-  },
-  {
-    id: "outline",
-    name: "Outline",
-    builtin: true,
-    // Slider source and "Duplicate as custom". The live effect strokes the
-    // vector contour (see outlineSamples). This copy is an even pixel stroke.
-    code: `uniform float u_thickness; // default=4.0 min=0.0 max=32.0 step=0.5 label="Thickness"
-uniform float u_curve; // default=0.0 min=-1.0 max=1.0 step=0.01 label="Curve"
-uniform vec3 u_color; // color default=0,0,0 label="Color"
-
-vec2 worldPxToUv(vec2 worldPx) {
-  return (u_stage_to_uv * vec3(worldPx / max(u_stage_size, vec2(1.0)), 0.0)).xy;
-}
-
-vec4 effect(vec2 uv) {
-  vec4 src = texture(u_tex, uv);
-  float thickness = max(u_thickness, 0.0);
-  if (thickness < 0.05 || src.a >= 0.5) return src;
-  float best = thickness + 1.0;
-  for (int y = -16; y <= 16; y++) {
-    for (int x = -16; x <= 16; x++) {
-      vec2 o = vec2(float(x), float(y));
-      if (length(o) < best && texture(u_tex, uv + worldPxToUv(o)).a >= 0.5) best = length(o);
-    }
-  }
-  float a = 1.0 - smoothstep(max(thickness - 0.75, 0.0), thickness + 0.75, best);
-  return src + vec4(u_color * a, a) * (1.0 - src.a);
 }`,
   },
   {
@@ -390,17 +359,6 @@ export function computeFxWorldPadding(
         top += s;
         right += s;
         bottom += s;
-        break;
-      }
-      case "outline": {
-        const thickness = Math.max(0, paramNum(p.u_thickness, 4));
-        if (thickness < 0.05) break;
-        const curve = Math.min(1, Math.abs(paramNum(p.u_curve, 0)));
-        const reach = Math.ceil(thickness * (1 + curve)) + 2;
-        left += reach;
-        top += reach;
-        right += reach;
-        bottom += reach;
         break;
       }
       default: {

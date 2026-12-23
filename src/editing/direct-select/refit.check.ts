@@ -9,13 +9,80 @@ import { simplifyRings } from "./fit-curve";
 import { chainsOf, rekeyPicks, simplifyChains, smoothChains, vertexKey } from "./refit";
 
 class FakePath2D {
-  moveTo() {}
-  lineTo() {}
-  quadraticCurveTo() {}
-  bezierCurveTo() {}
+  subpaths: Px[][] = [];
+  private current: Px[] | null = null;
+
+  moveTo(x: number, y: number) {
+    this.current = [{ x, y }];
+    this.subpaths.push(this.current);
+  }
+  lineTo(x: number, y: number) {
+    if (!this.current) this.moveTo(x, y);
+    else this.current.push({ x, y });
+  }
+  quadraticCurveTo(cx: number, cy: number, x: number, y: number) {
+    const p0 = this.current?.[this.current.length - 1] ?? { x: cx, y: cy };
+    for (let i = 1; i <= 8; i++) {
+      const t = i / 8;
+      const mt = 1 - t;
+      this.lineTo(
+        mt * mt * p0.x + 2 * mt * t * cx + t * t * x,
+        mt * mt * p0.y + 2 * mt * t * cy + t * t * y,
+      );
+    }
+  }
+  bezierCurveTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) {
+    const p0 = this.current?.[this.current.length - 1] ?? { x: c1x, y: c1y };
+    for (let i = 1; i <= 8; i++) {
+      const t = i / 8;
+      const mt = 1 - t;
+      this.lineTo(
+        mt ** 3 * p0.x + 3 * mt ** 2 * t * c1x + 3 * mt * t ** 2 * c2x + t ** 3 * x,
+        mt ** 3 * p0.y + 3 * mt ** 2 * t * c1y + 3 * mt * t ** 2 * c2y + t ** 3 * y,
+      );
+    }
+  }
   closePath() {}
+  rect() {}
+  addPath() {}
 }
-(globalThis as { Path2D?: unknown }).Path2D = FakePath2D;
+
+function windingContains(path: FakePath2D, px: number, py: number): boolean {
+  let winding = 0;
+  for (const ring of path.subpaths) {
+    const n = ring.length;
+    if (n < 3) continue;
+    for (let i = 0; i < n; i++) {
+      const a = ring[i]!;
+      const b = ring[(i + 1) % n]!;
+      const cross = (b.x - a.x) * (py - a.y) - (px - a.x) * (b.y - a.y);
+      if (a.y <= py) {
+        if (b.y > py && cross > 0) winding++;
+      } else {
+        if (b.y <= py && cross < 0) winding--;
+      }
+    }
+  }
+  return winding !== 0;
+}
+
+const g = globalThis as Record<string, unknown>;
+g.Path2D = FakePath2D;
+g.window = { devicePixelRatio: 1 };
+g.requestAnimationFrame = () => 0;
+g.cancelAnimationFrame = () => {};
+g.document = {
+  createElement: (tag: string) => {
+    if (tag === "canvas") {
+      return {
+        getContext: () => ({
+          isPointInPath: (path: FakePath2D, x: number, y: number) => windingContains(path, x, y),
+        }),
+      };
+    }
+    return {};
+  },
+};
 
 const wasmPath = fileURLToPath(new URL("../../vector/pkg/kernel_bg.wasm", import.meta.url));
 initKernelSync(readFileSync(wasmPath));
@@ -175,6 +242,129 @@ function tracedLoop(): VectorLayer {
   check("simplify drops corners", loose[0].segs.length < ring.segs.length, `${ring.segs.length} -> ${loose[0].segs.length}`);
   check("simplify emits cubics", loose[0].segs.every((s) => s.kind === "C"));
   check("simplify stays closed", loose[0].segs[loose[0].segs.length - 1].to.x === ring.start.x && loose[0].segs[loose[0].segs.length - 1].to.y === ring.start.y);
+}
+
+// DirectSelectController: single-click shows vertices, double-click selects all vertices of that shape.
+{
+  const { DirectSelectController } = await import("./controller");
+  const { configStore, modifiersStore, snapStore } = await import("../../state/index");
+  snapStore.update((s) => ({ ...s, enabled: false }));
+  configStore.set({
+    viewportWidth: 800,
+    viewportHeight: 600,
+    pixelWidth: 800,
+    pixelHeight: 600,
+    stageWidth: 800,
+    stageHeight: 600,
+  });
+
+  const art = new VectorLayer();
+  // Shape A: square [0..100, 0..100] (4 vertices)
+  art.paint([rectRing(0, 0, 100, 100)], 1);
+  // Shape B: adjacent square [100..200, 0..100] sharing edge x=100 (total 6 vertices in map, 4 per square)
+  art.paint([rectRing(100, 0, 100, 100)], 2);
+  // Shape C: separate thin stroke [300..306, 0..100] (6px wide — narrower than EDGE_HIT_PX=8)
+  art.paint([rectRing(300, 0, 6, 100)], 3);
+
+  const cell = { frame: null as number | null, art, instances: [] };
+  const fakeRenderer = {
+    isEmfActive: () => false,
+    editableCellsTopFirst: () => [{ layerId: "L1", cell }],
+    cellAt: (layerId: string) => (layerId === "L1" ? cell : null),
+    markLayerDirty: () => {},
+    requestRender: () => {},
+    snapTargets: () => ({ xs: [], ys: [], points: [] }),
+  };
+  const fakeCamera = {
+    zoom: 1,
+    screenToWorld: (x: number, y: number) => ({ x, y }),
+    worldToScreen: (x: number, y: number) => ({ x, y }),
+    screenDeltaToWorld: (dx: number, dy: number) => ({ x: dx, y: dy }),
+    getTransformMatrix: () => [1, 0, 0, 1, 0, 0] as [number, number, number, number, number, number],
+  };
+  const fakeChrome = {
+    getContext: () => ({
+      save() {},
+      restore() {},
+      setLineDash() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      stroke() {},
+      fill() {},
+      arc() {},
+    }),
+    drawLassoPreview() {},
+    drawMarqueeRect() {},
+  };
+
+  const ctrl = new DirectSelectController(
+    fakeRenderer as never,
+    fakeCamera as never,
+    fakeChrome as never,
+  );
+
+  // 1. Single click on Shape A reveals its vertices without picking any.
+  ctrl.handleStart({ x: 50, y: 50 });
+  ctrl.handleEnd();
+  check("single click picks 0 vertices", ctrl.getPickedAnchorCount() === 0, `${ctrl.getPickedAnchorCount()}`);
+
+  // 2. Second click (double-click) on Shape A picks all 4 of Shape A's vertices (not Shape B's far corners).
+  ctrl.handleStart({ x: 51, y: 50 });
+  ctrl.handleEnd();
+  check("double click shape A picks all 4 vertices of shape A", ctrl.getPickedAnchorCount() === 4, `${ctrl.getPickedAnchorCount()}`);
+
+  // 3. Shift + double-click on Shape B adds Shape B's vertices (total 6 in combined planar map).
+  modifiersStore.set({ shift: true, alt: false, ctrl: false, meta: false });
+  ctrl.handleStart({ x: 150, y: 50 });
+  ctrl.handleEnd();
+  ctrl.handleStart({ x: 150, y: 51 });
+  ctrl.handleEnd();
+  modifiersStore.set({ shift: false, alt: false, ctrl: false, meta: false });
+  check("shift + double click shape B adds its vertices", ctrl.getPickedAnchorCount() === 6, `${ctrl.getPickedAnchorCount()}`);
+
+  // 4. Double-click on unrevealed thin 6px shape C (< EDGE_HIT_PX) still selects all 4 vertices of C.
+  ctrl.clearSelection();
+  ctrl.handleStart({ x: 303, y: 50 });
+  ctrl.handleEnd();
+  check("first click on thin shape picks 0", ctrl.getPickedAnchorCount() === 0);
+  ctrl.handleStart({ x: 303, y: 50 });
+  ctrl.handleEnd();
+  check("double click on thin shape C picks all 4 vertices", ctrl.getPickedAnchorCount() === 4, `${ctrl.getPickedAnchorCount()}`);
+
+  // 5. Reveal Shape A (single click), wait past double-click window or click a shared vertex twice:
+  //    double-clicking shared vertex (100, 0) when only Shape A is revealed picks Shape A (4 vertices), not B.
+  ctrl.clearSelection();
+  ctrl.handleStart({ x: 50, y: 50 });
+  ctrl.handleEnd();
+  // Move > DOUBLE_CLICK_PX to shared corner (100, 0) and double-click it:
+  ctrl.handleStart({ x: 100, y: 0 });
+  ctrl.handleEnd();
+  check("first click on shared vertex picks 1", ctrl.getPickedAnchorCount() === 1);
+  ctrl.handleStart({ x: 100, y: 0 });
+  ctrl.handleEnd();
+  check("double click on shared vertex picks revealed shape A (4)", ctrl.getPickedAnchorCount() === 4, `${ctrl.getPickedAnchorCount()}`);
+
+  // 6. Double-click on a shown edge of Shape A still inserts a new vertex on that edge (5 vertices on A, 1 picked).
+  ctrl.handleStart({ x: 50, y: 0 });
+  ctrl.handleEnd();
+  ctrl.handleStart({ x: 50, y: 0 });
+  ctrl.handleEnd();
+  check("double click on shown edge adds and picks 1 new vertex", ctrl.getPickedAnchorCount() === 1 && art.vertices().length === 11, `picked=${ctrl.getPickedAnchorCount()}, verts=${art.vertices().length}`);
+
+  // 7. Double-click and drag on Shape C moves the entire shape.
+  ctrl.clearSelection();
+  ctrl.handleStart({ x: 303, y: 50 });
+  ctrl.handleEnd();
+  ctrl.handleStart({ x: 303, y: 50 });
+  ctrl.handleMove({ x: 353, y: 50 });
+  ctrl.handleEnd();
+  check(
+    "double click + drag moves all vertices of shape C by +50px",
+    art.faceAt({ x: 353, y: 50 }) === 3 && art.faceAt({ x: 303, y: 50 }) === 0,
+  );
+
+  art.free();
 }
 
 console.log(failures === 0 ? "\nrefit.check: all passed" : `\nrefit.check: ${failures} failure(s)`);

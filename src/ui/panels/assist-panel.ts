@@ -42,10 +42,6 @@ export class FlipCelAssistPanel extends FloatingPanel {
   static styles = css`
     ${FloatingPanel.styles}
 
-    :host {
-      --panel-width: 460px;
-    }
-
     .qs-slider-labels {
       display: flex;
       justify-content: space-between;

@@ -19,7 +19,7 @@ import {
   type DropTarget,
 } from "./types";
 
-const DOCK_STORAGE_KEY = "flipcel.dock.v3";
+const DOCK_STORAGE_KEY = "flipcel.dock.v4";
 const MIN_CANVAS_W = 240;
 const MIN_CANVAS_H = 160;
 const MIN_LANE_SIZE = 38;
@@ -55,7 +55,7 @@ export function defaultDockLayout(): DockLayoutState {
       right: [
         {
           id: "lane-right-tools",
-          size: 82,
+          size: 52,
           slots: [
             {
               id: "slot-tools",
@@ -71,12 +71,12 @@ export function defaultDockLayout(): DockLayoutState {
             {
               id: "slot-color",
               panelId: "color-panel",
-              weight: 0.46,
+              weight: 0.37,
             },
             {
               id: "slot-tool-settings",
               panelId: "tool-settings-panel",
-              weight: 0.54,
+              weight: 0.63,
             },
           ],
         },
@@ -118,6 +118,8 @@ class DockManager {
   private listeners = new Set<() => void>();
   private dropTarget: DropTarget | null = null;
   private draggingPanelId: string | null = null;
+  private topBarHideHover = false;
+  private topBarJiggleTick = 0;
   private savedFloating = new Map<string, SavedFloatingBounds>();
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private layoutAnimTimer: ReturnType<typeof setTimeout> | null = null;
@@ -147,6 +149,25 @@ class DockManager {
 
   getDraggingPanelId(): string | null {
     return this.draggingPanelId;
+  }
+
+  isTopBarHideHover(): boolean {
+    return this.topBarHideHover;
+  }
+
+  setTopBarHideHover(active: boolean) {
+    if (this.topBarHideHover === active) return;
+    this.topBarHideHover = active;
+    for (const fn of this.listeners) fn();
+  }
+
+  getTopBarJiggleTick(): number {
+    return this.topBarJiggleTick;
+  }
+
+  triggerTopBarJiggle() {
+    this.topBarJiggleTick += 1;
+    for (const fn of this.listeners) fn();
   }
 
   isPanelDocked(panelId: string): boolean {
@@ -1010,6 +1031,90 @@ class DockManager {
     this.notify();
   }
 
+  /** Deep-clone the current dock layout state (used for Tab minimize/restore). */
+  cloneState(): DockLayoutState {
+    return {
+      version: 1,
+      lanes: {
+        top: this.state.lanes.top.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        left: this.state.lanes.left.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        right: this.state.lanes.right.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        bottom: this.state.lanes.bottom.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+      },
+      laneOrder: [...(this.state.laneOrder ?? [])],
+    };
+  }
+
+  /** Remove and hide every docked panel except `top-bar` in one batch. */
+  hideAllExceptTopBar(): string[] {
+    const removedIds: string[] = [];
+    for (const id of this.getDockedPanelIds()) {
+      if (id === "top-bar") continue;
+      if (this.removePanelFromState(id)) {
+        removedIds.push(id);
+        const el = document.getElementById(id) as (FloatingPanel & HTMLElement) | null;
+        if (el) {
+          el.removeAttribute("dock-entering");
+          this.restoreFloatingBounds(id, el);
+          el.pinned = false;
+          el.style.display = "none";
+        }
+      }
+    }
+    if (removedIds.length > 0) {
+      this.syncDom();
+      this.notify();
+    }
+    return removedIds;
+  }
+
+  /** Restore a previously cloned dock layout state in one batch. */
+  restoreStateSnapshot(snapshot: DockLayoutState) {
+    this.state = {
+      version: 1,
+      lanes: {
+        top: snapshot.lanes.top.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        left: snapshot.lanes.left.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        right: snapshot.lanes.right.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+        bottom: snapshot.lanes.bottom.map((l) => ({
+          ...l,
+          slots: l.slots.map((s) => ({ ...s })),
+        })),
+      },
+      laneOrder: [...(snapshot.laneOrder ?? [])],
+    };
+    const workspace = document.querySelector<HTMLElement>("flipcel-dock-workspace");
+    workspace?.setAttribute("animate-enter", "");
+    this.syncDom();
+    this.notify();
+    if (this.layoutAnimTimer !== null) clearTimeout(this.layoutAnimTimer);
+    this.layoutAnimTimer = setTimeout(() => {
+      this.layoutAnimTimer = null;
+      workspace?.removeAttribute("animate-enter");
+    }, Math.round(FLIPCEL_MOTION_OVERSHOOT_MS * 0.7) + 40);
+  }
+
   /** Reset dock layout to defaults. */
   resetLayout() {
     for (const id of this.getDockedPanelIds()) {
@@ -1055,9 +1160,11 @@ class DockManager {
   }
 
   endDragPreview() {
-    const hadTarget = this.dropTarget !== null || this.draggingPanelId !== null;
+    const hadTarget =
+      this.dropTarget !== null || this.draggingPanelId !== null || this.topBarHideHover;
     this.dropTarget = null;
     this.draggingPanelId = null;
+    this.topBarHideHover = false;
     if (hadTarget) {
       for (const fn of this.listeners) fn();
     }
@@ -1172,7 +1279,7 @@ class DockManager {
 
     if (!isDockablePanelId(panelId)) return null;
 
-    if (TOP_BAR_SET.has(panelId) && this.isOverTopBarIconPill(x, y)) {
+    if (panelId !== "top-bar" && this.isOverTopBarContents(x, y)) {
       return null;
     }
 
@@ -1208,6 +1315,7 @@ class DockManager {
         if (nearCanvasEdge) break;
 
         for (const slotLayout of laneLayout.slots) {
+          if (slotLayout.slot.panelId === "top-bar") continue;
           const fr = slotLayout.frameRect;
           if (x < fr.x || x > fr.x + fr.width || y < fr.y || y > fr.y + fr.height) {
             continue;
@@ -1330,19 +1438,14 @@ class DockManager {
     };
   }
 
-  private isOverTopBarIconPill(x: number, y: number): boolean {
+  isOverTopBarContents(x: number, y: number): boolean {
     const topBar = document.getElementById("top-bar");
     if (!topBar || topBar.style.display === "none") return false;
-    const targets = topBar.hasAttribute("docked")
-      ? [...(topBar.shadowRoot?.querySelectorAll<HTMLElement>(".dock-group-panels, .topbar-left-group") ?? [])]
-      : [...(topBar.shadowRoot?.querySelectorAll<HTMLElement>(".dock-icons") ?? [])];
-    if (targets.length === 0 && topBar.hasAttribute("docked")) {
-      const fallback = topBar.shadowRoot?.querySelector<HTMLElement>(".dock-icons");
-      if (fallback) targets.push(fallback);
-    }
     const pad = 8;
-    return targets.some((target) => {
-      const r = target.getBoundingClientRect();
+
+    if (!topBar.hasAttribute("docked")) {
+      const dock = topBar.shadowRoot?.querySelector<HTMLElement>(".dock-icons") ?? topBar;
+      const r = dock.getBoundingClientRect();
       return (
         r.width >= 1 &&
         r.height >= 1 &&
@@ -1351,7 +1454,18 @@ class DockManager {
         y >= r.top - pad &&
         y <= r.bottom + pad
       );
-    });
+    }
+
+    // Entire top bar is a hide target (never split).
+    const r = topBar.getBoundingClientRect();
+    return (
+      r.width >= 1 &&
+      r.height >= 1 &&
+      x >= r.left - pad &&
+      x <= r.right + pad &&
+      y >= r.top - pad &&
+      y <= r.bottom + pad
+    );
   }
 }
 

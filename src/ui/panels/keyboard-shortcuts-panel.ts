@@ -37,12 +37,6 @@ export class FlipCelKeyboardShortcutsPanel extends FloatingPanel {
   static styles = css`
     ${FloatingPanel.styles}
 
-    :host {
-      /* Wide masonry default — Tools / Edit / Gestures / Modifiers sit side by side. */
-      --panel-width: 600px;
-      --panel-min-width: 280px;
-    }
-
     .binding-list {
       display: flex;
       flex-direction: column;

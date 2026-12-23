@@ -2529,23 +2529,20 @@ export class FlipCelLayersPanel extends FloatingPanel {
               @keydown=${(e: KeyboardEvent) => this.onTagActionsNameKeydown(tagId, e)}
               @blur=${() => this.commitTagActionsRename(tagId)}
             />
-            <select
-              class="tag-action-mode"
+            <flipcel-dropdown
+              compact
               aria-label="Animation type"
-              @change=${(e: Event) => {
-                const mode = (e.target as HTMLSelectElement).value;
+              .value=${this.timeline.value.tags.find((t) => t.id === tagId)?.mode ?? "loop"}
+              .options=${(["loop", "once", "single"] as const).map((mode) => ({
+                value: mode,
+                label: this.tagModeLabel(mode),
+              }))}
+              @change=${(e: CustomEvent<{ value: string }>) => {
+                const mode = e.detail.value;
                 if (!isSymbolPlayMode(mode)) return;
                 this.emit("tag-mode-change", { id: tagId, mode });
               }}
-            >
-              ${(["loop", "once", "single"] as const).map((mode) => {
-                const current =
-                  this.timeline.value.tags.find((t) => t.id === tagId)?.mode ?? "loop";
-                return html`<option value=${mode} ?selected=${current === mode}>
-                  ${this.tagModeLabel(mode)}
-                </option>`;
-              })}
-            </select>
+            ></flipcel-dropdown>
             <button
               type="button"
               class="frame-action-btn negative"
@@ -3391,22 +3388,21 @@ export class FlipCelLayersPanel extends FloatingPanel {
       >
         <div class="frame-actions-shell">
           <div class="frame-actions-face goto-actions-face">
-            <select
-              class="tag-action-mode"
+            <flipcel-dropdown
+              compact
+              label="Tag"
               aria-label="Goto tag"
-              @change=${(e: Event) => {
-                const tagId = (e.target as HTMLSelectElement).value;
+              .value=${tagValue}
+              .options=${(symbol?.tags ?? []).map((tag) => ({
+                value: tag.id,
+                label: `${tag.name} (F${tag.start + 1} · ${this.tagModeLabel(tag.mode)})`,
+              }))}
+              @change=${(e: CustomEvent<{ value: string }>) => {
+                const tagId = e.detail.value;
                 if (!tagId) return;
                 this.emitGoto(ed.layerId, ed.frame, { kind: "tag", tagId });
               }}
-            >
-              <option value="" ?selected=${tagValue === ""}>Tag</option>
-              ${(symbol?.tags ?? []).map(
-                (tag) => html`<option value=${tag.id} ?selected=${tag.id === tagValue}>
-                  ${tag.name} (F${tag.start + 1} · ${this.tagModeLabel(tag.mode)})
-                </option>`,
-              )}
-            </select>
+            ></flipcel-dropdown>
             <label class="goto-frame">
               Frame
               <input

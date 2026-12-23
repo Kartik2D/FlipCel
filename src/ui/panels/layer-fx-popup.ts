@@ -7,11 +7,11 @@ import {
 } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
 import type { FlipCelSlider } from "../primitives/slider";
+import type { FlipCelDropdown, FlipCelDropdownGroup } from "../primitives/dropdown";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
 import { phosphorIcon } from "../icons/phosphor";
 import { BUILTIN_SHADERS, getBuiltinShader } from "../../render/fx/builtins";
 import {
-  hexToRgb,
   parseShaderParams,
   resolveParams,
   rgbToHex,
@@ -55,6 +55,13 @@ export interface LayerFxHost {
     commit: boolean,
   ): void;
   deleteCustomShader(shaderId: string): void;
+  openColorPicker(
+    layerId: string,
+    fxId: string,
+    paramName: string,
+    initialHex: string,
+    anchor: HTMLElement,
+  ): void;
 }
 
 /**
@@ -73,7 +80,11 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
 
   @state() private layerId: string | null = null;
   @state() private editingCodeIds = new Set<string>();
-  @state() private addSelectValue = "opacity";
+
+  override hidePanel(): void {
+    (this.renderRoot.querySelector("flipcel-dropdown") as FlipCelDropdown | null)?.close();
+    super.hidePanel();
+  }
 
   setHost(host: LayerFxHost): void {
     this.host = host;
@@ -141,21 +152,9 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       gap: 4px;
     }
 
-    .add-select {
+    .add-row flipcel-dropdown {
       flex: 1 1 auto;
       min-width: 0;
-      height: 24px;
-      padding: 3px 1.5rem 3px 7px;
-      border: none;
-      border-radius: var(--flipcel-content-radius, 5px);
-      background-color: var(--block-depth-color, var(--flipcel-panel-depth, #070707));
-      color: var(--flipcel-text-primary, #f0f0f0);
-      font: inherit;
-    }
-
-    .add-row blocky-button {
-      --flipcel-flat-button-padding: 4px 10px;
-      flex: 0 0 auto;
     }
 
     .empty {
@@ -297,14 +296,33 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       font-variant-numeric: tabular-nums;
     }
 
-    .color-input {
-      width: 30px;
-      height: 20px;
+    .color-control {
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .color-swatch {
+      appearance: none;
+      display: block;
+      width: 22px;
+      height: 22px;
+      flex: 0 0 22px;
       padding: 0;
-      border: none;
-      border-radius: 4px;
-      background: transparent;
+      border-radius: var(--flipcel-content-radius, 5px);
+      border: var(--block-border-width, var(--flipcel-block-border-width, 0px)) solid
+        var(--block-border, #555555);
+      box-shadow: inset 0 0 0 1px
+        color-mix(in srgb, var(--flipcel-panel-border, #8a8a8a) 35%, transparent);
+      box-sizing: border-box;
       cursor: pointer;
+    }
+
+    .color-swatch:hover {
+      filter: brightness(1.08);
     }
 
     .code-editor {
@@ -369,9 +387,9 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     this.editingCodeIds = next;
   }
 
-  private onAddSelected(layerId: string) {
+  private onAddShader(layerId: string, shaderId: string) {
     if (!this.host) return;
-    if (this.addSelectValue === "__new__") {
+    if (shaderId === "__new__") {
       const { fxId } = this.host.createCustomShader(layerId);
       if (fxId) {
         const next = new Set(this.editingCodeIds);
@@ -380,7 +398,7 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       }
       return;
     }
-    this.host.addLayerFx(layerId, this.addSelectValue);
+    this.host.addLayerFx(layerId, shaderId);
   }
 
   private onForkBuiltin(
@@ -485,20 +503,26 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       return html`
         <div class="param-row">
           <span class="param-label" title=${spec.name}>${spec.label}</span>
-          <input
-            class="color-input"
-            type="color"
-            .value=${hex}
-            @input=${(e: Event) => {
-              const rgb = hexToRgb((e.target as HTMLInputElement).value);
-              this.host?.setLayerFxParam(layerId, entry.id, spec.name, rgb, false);
-            }}
-            @change=${(e: Event) => {
-              const rgb = hexToRgb((e.target as HTMLInputElement).value);
-              this.host?.setLayerFxParam(layerId, entry.id, spec.name, rgb, true);
-            }}
-          />
-          <span class="param-val">${hex}</span>
+          <div class="color-control">
+            <button
+              type="button"
+              class="color-swatch"
+              style="background:${hex}"
+              title=${hex}
+              aria-label="${spec.label} (${hex})"
+              data-interactive
+              @click=${(e: Event) => {
+                this.host?.openColorPicker(
+                  layerId,
+                  entry.id,
+                  spec.name,
+                  hex,
+                  e.currentTarget as HTMLElement,
+                );
+              }}
+            ></button>
+            <span class="param-val">${hex}</span>
+          </div>
         </div>
       `;
     }
@@ -535,6 +559,25 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     const fxList = activeLayerId && this.host ? this.host.getLayerFx(activeLayerId) : [];
     const customShaders = this.host ? this.host.listCustomShaders() : [];
     const customMap = new Map(customShaders.map((s) => [s.id, s]));
+    const shaderGroups: FlipCelDropdownGroup[] = [
+      {
+        label: "Built-in",
+        options: BUILTIN_SHADERS.map((s) => ({ value: s.id, label: s.name })),
+      },
+      ...(customShaders.length > 0
+        ? [
+            {
+              label: "Custom Shaders",
+              divider: true,
+              options: customShaders.map((s) => ({ value: s.id, label: s.name })),
+            },
+          ]
+        : []),
+      {
+        divider: true,
+        options: [{ value: "__new__", label: "+ New Custom Shader…", subtle: true }],
+      },
+    ];
 
     return this.renderFloatingBlock(
       title,
@@ -544,35 +587,13 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
             ? html`<p class="empty">Select a vector or image layer to add FX.</p>`
             : html`
                 <div class="add-row">
-                  <select
-                    class="add-select"
-                    .value=${this.addSelectValue}
-                    @change=${(e: Event) => {
-                      this.addSelectValue = (e.target as HTMLSelectElement).value;
+                  <flipcel-dropdown
+                    label="Add Shader"
+                    .groups=${shaderGroups}
+                    @select=${(e: CustomEvent<{ value: string }>) => {
+                      this.onAddShader(activeLayerId, e.detail.value);
                     }}
-                  >
-                    <optgroup label="Built-in">
-                      ${BUILTIN_SHADERS.map(
-                        (s) => html`<option value=${s.id}>${s.name}</option>`,
-                      )}
-                    </optgroup>
-                    ${customShaders.length > 0
-                      ? html`
-                          <optgroup label="Custom Shaders">
-                            ${customShaders.map(
-                              (s) => html`<option value=${s.id}>${s.name}</option>`,
-                            )}
-                          </optgroup>
-                        `
-                      : nothing}
-                    <option value="__new__">+ New Custom Shader…</option>
-                  </select>
-                  <blocky-button
-                    flat
-                    accent
-                    @click=${() => this.onAddSelected(activeLayerId)}
-                    >Add</blocky-button
-                  >
+                  ></flipcel-dropdown>
                 </div>
 
                 ${fxList.length === 0

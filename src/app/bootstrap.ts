@@ -21,6 +21,7 @@ import { UnifiedInputManager } from "../input/pointer-gestures";
 import { PixelCanvas } from "../tools/pixel-canvas";
 import { Tracer } from "../tracing/potrace-tracer";
 import { StageRenderer } from "../render/stage-renderer";
+import { hexToRgb } from "../render/fx/params";
 import { initKernel } from "../vector/kernel";
 import { setThumbnailRenderer } from "../render/symbol-thumbnail";
 import { FeedbackLayer } from "../render/feedback-layer";
@@ -251,7 +252,12 @@ class App {
 
   private functionsPanelDismissed = false;
   private lastFunctionsPanelKey = "";
-  private colorPopupSession: "stage" | "onion-prev" | "onion-next" | null = null;
+  private colorPopupSession:
+    | "stage"
+    | "onion-prev"
+    | "onion-next"
+    | { kind: "layer-fx"; layerId: string; fxId: string; paramName: string }
+    | null = null;
   private selectionGestureActive = false;
   /** Camera compensation currently applied for edit-in-place (see onEditContextChanged). */
   private contextOriginOffset = { x: 0, y: 0 };
@@ -508,6 +514,12 @@ class App {
         if (this.documentManager.deleteCustomShader(shaderId)) {
           this.historyManager.snapshot("Delete Shader");
         }
+      },
+      openColorPicker: (layerId, fxId, paramName, initialHex, anchor) => {
+        colorStore.set(initialHex);
+        prevColorStore.set(initialHex);
+        this.colorPopupSession = { kind: "layer-fx", layerId, fxId, paramName };
+        void this.colorPopup.showNearAnchor(anchor);
       },
     });
     this.wheelPanel = document.getElementById("wheel-panel") as FlipCelWheelPanel;
@@ -801,6 +813,7 @@ class App {
     bus.on(Events.UNDO, () => this.onUndo());
     bus.on(Events.REDO, () => this.onRedo());
     bus.on(Events.PLAY_TOGGLE, () => this.onPlayToggle());
+    bus.on(Events.TOGGLE_PANELS, () => this.topBarPanel?.toggleAllPanels());
     bus.on(Events.DELETE_SELECTION, () => this.onDeleteSelection());
     bus.on(Events.CONVERT_TO_SYMBOL, () => this.convertSelectionToSymbol());
   }
@@ -1357,7 +1370,8 @@ class App {
       !this.directSelectController.hasSelection() &&
       !this.createPointsController.hasDraft() &&
       !this.magicMoveController.hasTransientUI() &&
-      !this.magicMorphController.hasTransientUI();
+      !this.magicMorphController.hasTransientUI() &&
+      !this.toolSession.hasActiveOffsetCapture();
     if (idle && this.documentManager.isEditingSymbol()) {
       void this.exitSymbol();
       return;
@@ -1586,6 +1600,22 @@ class App {
     return true;
   }
 
+  private applyLayerFxPopupColor(color: string, commit: boolean): boolean {
+    if (
+      !this.colorPopupSession ||
+      typeof this.colorPopupSession !== "object" ||
+      this.colorPopupSession.kind !== "layer-fx"
+    ) {
+      return false;
+    }
+    const { layerId, fxId, paramName } = this.colorPopupSession;
+    const rgb = hexToRgb(color);
+    if (this.documentManager.setLayerFxParam(layerId, fxId, paramName, rgb) && commit) {
+      this.historyManager.snapshot("Layer FX");
+    }
+    return true;
+  }
+
   /** One view paint for the whole selection. History and selection chrome wait until pointer-up. */
   private paintSelectionColor(color: string): boolean {
     if (!selectionStore.get().hasShapes) return false;
@@ -1597,6 +1627,7 @@ class App {
 
   private onColorPickerChange(color: string) {
     if (this.applyOnionPopupColor(color)) return;
+    if (this.applyLayerFxPopupColor(color, false)) return;
     if (this.colorPopupSession === "stage" || stageSelectedStore.get()) {
       stageStore.update((s) => ({ ...s, color }));
       return;
@@ -1607,6 +1638,7 @@ class App {
   private onColorPickerChangeEnd(color: string) {
     this.documentManager.endDocumentRecolor();
     if (this.applyOnionPopupColor(color)) return;
+    if (this.applyLayerFxPopupColor(color, true)) return;
     if (this.colorPopupSession === "stage" || stageSelectedStore.get()) {
       stageStore.update((s) => ({ ...s, color }));
       this.historyManager.snapshot();

@@ -380,7 +380,7 @@ const resolver: SymbolResolver = {
           locked: false,
           kind: "vector",
           fx: [
-            { id: "fx1", shaderId: "outline", enabled: true, params: { u_thickness: 3, u_curve: -0.25 } },
+            { id: "fx1", shaderId: "blur", enabled: true, params: { u_radius: 3, u_roundness: 0.5 } },
             { id: "bad", shaderId: "" },
           ],
           keyframes: [{ frameIndex: 0, contentId: "c-red", holdUntil: 0 }],
@@ -390,14 +390,14 @@ const resolver: SymbolResolver = {
     "fxs",
   );
   const fx = loaded?.tracks[0]?.fx;
-  check("symbol keeps layer fx", fx?.length === 1 && fx[0]?.shaderId === "outline" && fx[0]?.params.u_thickness === 3);
+  check("symbol keeps layer fx", fx?.length === 1 && fx[0]?.shaderId === "blur" && fx[0]?.params.u_radius === 3);
   const cloned = loaded ? cloneSymbol(loaded) : null;
-  if (cloned?.tracks[0]?.fx?.[0]) cloned.tracks[0].fx[0].params.u_thickness = 9;
-  check("cloneSymbol detaches fx", loaded?.tracks[0]?.fx?.[0]?.params.u_thickness === 3);
+  if (cloned?.tracks[0]?.fx?.[0]) cloned.tracks[0].fx[0].params.u_radius = 9;
+  check("cloneSymbol detaches fx", loaded?.tracks[0]?.fx?.[0]?.params.u_radius === 3);
   const layers = loaded
     ? resolveSymbolFrame(loaded, 0, { getSymbol: () => null, getContent: (id) => contents.get(id) ?? "" })
     : [];
-  check("resolved symbol layer carries fx", layers[0]?.fx?.[0]?.shaderId === "outline");
+  check("resolved symbol layer carries fx", layers[0]?.fx?.[0]?.shaderId === "blur");
 }
 
 if (failures > 0) {

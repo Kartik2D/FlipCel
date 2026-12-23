@@ -643,6 +643,12 @@ export class FloatingPanel extends Block {
   }
 
   protected onDragCommitted() {
+    // Drop on top-bar contents = minimize back into the top bar.
+    if (this.canPreviewDockHover() && this.isOverTopDock()) {
+      this.hidePanel();
+      return;
+    }
+
     if (!this.pinned) {
       if (this.canDockToWorkspace() && dockManager.commitDrop(this)) {
         this.pinned = true;
@@ -655,12 +661,6 @@ export class FloatingPanel extends Block {
       return;
     }
 
-    // Drop on top-bar icon pill = minimize back into the top bar.
-    if (this.canPreviewDockHover() && this.isOverTopDock()) {
-      this.hidePanel();
-      return;
-    }
-
     if (this.canDockToWorkspace()) {
       dockManager.commitDrop(this);
     }
@@ -668,8 +668,8 @@ export class FloatingPanel extends Block {
 
   protected override onDragMove() {
     if (this.canPreviewDockHover() && this.isOverTopDock()) {
-      this.setDockHover(true);
       dockManager.endDragPreview();
+      this.setDockHover(true);
       return;
     }
     this.setDockHover(false);
@@ -693,18 +693,20 @@ export class FloatingPanel extends Block {
     );
   }
 
-  /** Floating (pinned) non-popup panels preview a shrink when dragged over the dock. */
+  /** Non-popup panels preview a shrink when dragged over the top bar to hide. */
   protected canPreviewDockHover(): boolean {
-    return this.pinned && !this.hasAttribute("data-popup");
+    return !this.hasAttribute("data-popup") && this.id !== "startup-panel";
   }
 
   private setDockHover(over: boolean) {
     if (over) this.setAttribute("dock-hover", "");
     else this.removeAttribute("dock-hover");
+    dockManager.setTopBarHideHover(over);
   }
 
   private clearDockHover() {
     this.removeAttribute("dock-hover");
+    dockManager.setTopBarHideHover(false);
   }
 
   private dispatchPanelDockState(detail: {
@@ -721,31 +723,9 @@ export class FloatingPanel extends Block {
     );
   }
 
-  /** Hit-test the drag pointer against the top dock icon strip for re-dock/minimize drops. */
+  /** Hit-test the drag pointer against the top bar contents for hide/minimize drops. */
   protected isOverTopDock(): boolean {
-    const dock = document.querySelector<HTMLElement>("flipcel-top-bar-panel");
-    if (!dock || dock.style.display === "none") return false;
-
-    const pad = 8;
-    const { x, y } = this.dragClient;
-    const targets = dock.hasAttribute("docked")
-      ? [...(dock.shadowRoot?.querySelectorAll<HTMLElement>(".dock-group-panels, .topbar-left-group") ?? [])]
-      : [...(dock.shadowRoot?.querySelectorAll<HTMLElement>(".dock-icons") ?? [])];
-    if (targets.length === 0 && dock.hasAttribute("docked")) {
-      const fallback = dock.shadowRoot?.querySelector<HTMLElement>(".dock-icons");
-      if (fallback) targets.push(fallback);
-    }
-    return targets.some((target) => {
-      const r = target.getBoundingClientRect();
-      return (
-        r.width >= 1 &&
-        r.height >= 1 &&
-        x >= r.left - pad &&
-        x <= r.right + pad &&
-        y >= r.top - pad &&
-        y <= r.bottom + pad
-      );
-    });
+    return dockManager.isOverTopBarContents(this.dragClient.x, this.dragClient.y);
   }
 
   /** Clear drag/resize chrome so HTML `--panel-*` anchors apply again. */

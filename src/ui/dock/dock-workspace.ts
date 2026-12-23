@@ -115,6 +115,8 @@ export class FlipCelDockWorkspace extends LitElement {
   private knownSlotIds = new Set<string>();
   private enteringSlotIds = new Set<string>();
   private enteringTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastTopBarJiggleTick = 0;
+  private topBarJiggleTimer: ReturnType<typeof setTimeout> | null = null;
   private headerDrag: {
     panelId: string;
     pointerId: number;
@@ -248,6 +250,36 @@ export class FlipCelDockWorkspace extends LitElement {
 
     .dock-slot-shell.topbar {
       box-shadow: var(--flipcel-dock-shadow, var(--flipcel-shadow-panel, 0 0 10px rgba(5, 0, 0, 0.3)));
+      transition:
+        box-shadow var(--flipcel-motion-quad-duration, 220ms)
+          var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1)),
+        background-color var(--flipcel-motion-quad-duration, 220ms)
+          var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1));
+    }
+
+    .dock-slot-shell.topbar.hide-drop-hover {
+      background: color-mix(
+        in srgb,
+        var(--flipcel-accent, #5a74d8) 16%,
+        var(--flipcel-panel-surface, #383838)
+      );
+      box-shadow:
+        inset 0 0 0 2px var(--flipcel-accent, #5a74d8),
+        var(--flipcel-dock-shadow, var(--flipcel-shadow-panel, 0 0 10px rgba(5, 0, 0, 0.3)));
+    }
+
+    .dock-slot-shell.topbar.jiggling {
+      animation: flipcel-topbar-jiggle var(--flipcel-motion-overshoot-duration, 420ms)
+        var(--flipcel-motion-overshoot-easing, cubic-bezier(0.22, 1.7, 0.36, 1)) both;
+    }
+
+    @keyframes flipcel-topbar-jiggle {
+      0% {
+        transform: scale(0.985, 0.92);
+      }
+      100% {
+        transform: scale(1, 1);
+      }
     }
 
     .dock-slot-shell.entering,
@@ -450,6 +482,10 @@ export class FlipCelDockWorkspace extends LitElement {
       clearTimeout(this.enteringTimer);
       this.enteringTimer = null;
     }
+    if (this.topBarJiggleTimer !== null) {
+      clearTimeout(this.topBarJiggleTimer);
+      this.topBarJiggleTimer = null;
+    }
     this.clearHeaderDrag();
     this.clearSplitterDrag();
   }
@@ -488,6 +524,24 @@ export class FlipCelDockWorkspace extends LitElement {
         this.enteringSlotIds.clear();
         this.renderTick += 1;
       }, Math.round(FLIPCEL_MOTION_OVERSHOOT_MS * 0.7) + 40);
+    }
+  }
+
+  protected override updated() {
+    const jiggleTick = dockManager.getTopBarJiggleTick();
+    if (jiggleTick !== this.lastTopBarJiggleTick) {
+      this.lastTopBarJiggleTick = jiggleTick;
+      const shell = this.renderRoot.querySelector<HTMLElement>(".dock-slot-shell.topbar");
+      if (shell) {
+        shell.classList.remove("jiggling");
+        void shell.offsetWidth;
+        shell.classList.add("jiggling");
+        if (this.topBarJiggleTimer !== null) clearTimeout(this.topBarJiggleTimer);
+        this.topBarJiggleTimer = setTimeout(() => {
+          this.topBarJiggleTimer = null;
+          shell.classList.remove("jiggling");
+        }, FLIPCEL_MOTION_OVERSHOOT_MS + 40);
+      }
     }
   }
 
@@ -790,9 +844,10 @@ export class FlipCelDockWorkspace extends LitElement {
         (slotLayout) => {
           const isTopBar = slotLayout.slot.panelId === "top-bar";
           const isEntering = this.enteringSlotIds.has(slotLayout.slot.id);
+          const isHideHover = isTopBar && dockManager.isTopBarHideHover();
           return html`
             <div
-              class="dock-slot-shell ${isTopBar ? "topbar" : ""} ${isEntering ? "entering" : ""}"
+              class="dock-slot-shell ${isTopBar ? "topbar" : ""} ${isEntering ? "entering" : ""} ${isHideHover ? "hide-drop-hover" : ""}"
               style="left:${slotLayout.frameRect.x}px;top:${slotLayout.frameRect.y}px;width:${slotLayout.frameRect.width}px;height:${slotLayout.frameRect.height}px;"
             ></div>
             ${this.renderSlotHeader(slotLayout)}

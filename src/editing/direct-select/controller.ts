@@ -16,8 +16,9 @@
  *   - Drag a control handle (shown for curves at picked vertices) to place
  *     the control directly. Moving a vertex carries its controls along.
  *   - Marquee (rect / lasso) picks vertices inside (across all editable EMF cells).
- *   - Click a shape to show its vertices. Click another shape to switch.
- *     Click empty space to hide them.
+ *   - Click a shape to show its vertices; double-click a shape to pick all of
+ *     its vertices. Click another shape to switch. Click empty space to hide
+ *     them.
  *
  * Vertex / corner operations on the picked set:
  *   - delete     : collapse each picked vertex onto a neighbour (removes it).
@@ -80,8 +81,8 @@ type PathEditKind = "simplify";
 const ANCHOR_HIT_PX = 10;
 const EDGE_HIT_PX = 8;
 const ANCHOR_SIZE = 8;
-const DOUBLE_CLICK_MS = 350;
-const DOUBLE_CLICK_PX = 6;
+const DOUBLE_CLICK_MS = 400;
+const DOUBLE_CLICK_PX = 8;
 /**
  * Kernel positions sit on a 0.05px twip grid, but `vertices()`/`edges()`
  * come back as f32 while `nearestVertex()` is f64, so the same vertex can
@@ -189,6 +190,24 @@ export class DirectSelectController {
     timeMs: number;
     edge: KernelEdge;
     cellKey: string;
+  } | null = null;
+  /** Previous shape tap, for double-click-to-select-all-vertices. */
+  private lastShapeClick: {
+    at: Point;
+    timeMs: number;
+    layerId: string;
+    cellFrame: number | null;
+    digest: bigint;
+    region: Region;
+    tileOffset: Px;
+  } | null = null;
+  /** Previous vertex click, for double-click-to-select-all-vertices of its shape. */
+  private lastVertexClick: {
+    at: Point;
+    timeMs: number;
+    vertex: Px;
+    cellKey: string;
+    add: boolean;
   } | null = null;
 
   private pathEditDragSession: {
@@ -369,9 +388,16 @@ export class DirectSelectController {
     this.edgeDrag = null;
     this.vertexDrag = null;
     this.pathEditDragSession = null;
+    this.clearClickHistory();
     this.resetGesture();
     selectionStore.set(EMPTY_SELECTION);
     this.drawUI();
+  }
+
+  private clearClickHistory(): void {
+    this.lastEdgeClick = null;
+    this.lastShapeClick = null;
+    this.lastVertexClick = null;
   }
 
   confirmAndClearSelection(): void {
@@ -424,6 +450,33 @@ export class DirectSelectController {
   // Pointer events
   // ------------------------------------------------------------
 
+  /** Vertex keys belonging to `regions` in `art`. */
+  private regionVertexKeys(art: VectorLayer, regions: readonly Region[]): Set<string> {
+    const out = new Set<string>();
+    const g = this.geometry(art);
+    if (g.regions.length > 0) {
+      if (!g.regionKeys) {
+        const ptsByRegion = this.ensureRegionPoints(g);
+        g.regionKeys = ptsByRegion.map((pts) => pts.map(key));
+      }
+      const indexByRegion = new Map<Region, number>();
+      for (let i = 0; i < g.regions.length; i++) indexByRegion.set(g.regions[i]!, i);
+      for (const region of regions) {
+        const idx = indexByRegion.get(region);
+        if (idx !== undefined) {
+          for (const k of g.regionKeys[idx]!) out.add(k);
+        } else {
+          for (const ring of region.rings) for (const p of ringPoints(ring)) out.add(key(p));
+        }
+      }
+    } else {
+      for (const region of regions) {
+        for (const ring of region.rings) for (const p of ringPoints(ring)) out.add(key(p));
+      }
+    }
+    return out;
+  }
+
   /** Show these faces' vertices in `state`. A plain click replaces shown sets. */
   private showRegions(
     state: CellPickState,
@@ -441,28 +494,112 @@ export class DirectSelectController {
       }
       state.shown.clear();
     }
+    for (const k of this.regionVertexKeys(art, regions)) {
+      state.shown.add(k);
+    }
+    this.shownVersion++;
+  }
+
+  /** Show and pick all vertices of `regions` in `state`. */
+  private pickRegions(
+    state: CellPickState,
+    art: VectorLayer,
+    regions: readonly Region[],
+    add: boolean,
+  ): void {
+    if (!add) this.clearAllPicked();
+    this.showRegions(state, art, regions, add);
+    const wanted = this.regionVertexKeys(art, regions);
     const g = this.geometry(art);
-    if (g.regions.length > 0) {
-      if (!g.regionKeys) {
-        const ptsByRegion = this.ensureRegionPoints(g);
-        g.regionKeys = ptsByRegion.map((pts) => pts.map(key));
+    for (let i = 0; i < g.vertices.length; i++) {
+      const k = g.keys[i]!;
+      if (wanted.has(k)) {
+        state.picked.set(k, g.vertices[i]!);
       }
-      const indexByRegion = new Map<Region, number>();
-      for (let i = 0; i < g.regions.length; i++) indexByRegion.set(g.regions[i]!, i);
-      for (const region of regions) {
-        const idx = indexByRegion.get(region);
-        if (idx !== undefined) {
-          for (const k of g.regionKeys[idx]!) state.shown.add(k);
-        } else {
-          for (const ring of region.rings) for (const p of ringPoints(ring)) state.shown.add(key(p));
+    }
+  }
+
+  /** Pick all vertices of the shape(s) owning vertex `v` (on vertex double-click). */
+  private pickShapeAtVertex(
+    state: CellPickState,
+    art: VectorLayer,
+    v: Px,
+    world: Px,
+    add: boolean,
+  ): void {
+    const g = this.geometry(art);
+    const ptsByRegion = this.ensureRegionPoints(g);
+    if (!g.regionKeys) {
+      g.regionKeys = ptsByRegion.map((pts) => pts.map(key));
+    }
+    const touchingIndices: number[] = [];
+    for (let i = 0; i < g.regions.length; i++) {
+      if (ptsByRegion[i]!.some((p) => same(p, v))) touchingIndices.push(i);
+    }
+
+    if (touchingIndices.length > 0) {
+      const shownIndices = touchingIndices.filter((i) =>
+        g.regionKeys![i]!.every((k) => state.shown.has(k)),
+      );
+      const candidateIndices = shownIndices.length > 0 ? shownIndices : touchingIndices;
+      const candidates = candidateIndices.map((i) => g.regions[i]!);
+      const under = candidates.length > 1 ? this.regionAt(art, world) : null;
+      const target = under && candidates.includes(under) ? [under] : candidates;
+      this.pickRegions(state, art, target, add);
+      return;
+    }
+
+    // Fallback for unfilled wireframe edges with no enclosing face: pick connected component.
+    if (!add) this.clearAllPicked();
+    const byKey = new Map<string, Px>();
+    for (let i = 0; i < g.vertices.length; i++) byKey.set(g.keys[i]!, g.vertices[i]!);
+    const adj = new Map<string, string[]>();
+    for (const e of g.edges) {
+      const ka = key(e.a);
+      const kb = key(e.b);
+      let la = adj.get(ka);
+      if (!la) adj.set(ka, (la = []));
+      la.push(kb);
+      let lb = adj.get(kb);
+      if (!lb) adj.set(kb, (lb = []));
+      lb.push(ka);
+    }
+    const startKey = key(v);
+    const queue = [startKey];
+    const visited = new Set<string>([startKey]);
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      for (const next of adj.get(cur) ?? []) {
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
         }
       }
-    } else {
-      for (const region of regions) {
-        for (const ring of region.rings) for (const p of ringPoints(ring)) state.shown.add(key(p));
+    }
+    for (const k of visited) {
+      const pt = byKey.get(k);
+      if (pt) {
+        state.shown.add(k);
+        state.picked.set(k, pt);
       }
     }
     this.shownVersion++;
+  }
+
+  private startVertexDrag(): void {
+    const entries: VertexDragEntry[] = [];
+    const allStarts: Px[] = [];
+    for (const s of this.cells.values()) {
+      if (s.picked.size === 0) continue;
+      const starts = [...s.picked.values()];
+      entries.push({ state: s, starts });
+      allStarts.push(...starts);
+    }
+    this.vertexDrag = {
+      entries,
+      allStarts,
+      offset: { x: 0, y: 0 },
+    };
   }
 
   /** The filled face under `world`, preferring the smallest one. */
@@ -526,6 +663,8 @@ export class DirectSelectController {
 
     const tol = ANCHOR_HIT_PX / this.camera.zoom;
     const activeStates = this.orderedActiveStates();
+    const prevShapeClick = this.lastShapeClick;
+    this.lastShapeClick = null;
 
     // 1. Control handles of curved edges touching picked vertices come first.
     let bestHandle: { state: CellPickState; edge: KernelEdge; dist: number } | null = null;
@@ -539,6 +678,8 @@ export class DirectSelectController {
       }
     }
     if (bestHandle) {
+      this.lastVertexClick = null;
+      this.lastEdgeClick = null;
       this.edgeDrag = {
         state: bestHandle.state,
         edge: bestHandle.edge,
@@ -550,35 +691,74 @@ export class DirectSelectController {
       return;
     }
 
+    // 1b. Second click of a double-click on a shape: pick all of its vertices.
+    if (prevShapeClick) {
+      const now = performance.now();
+      if (
+        now - prevShapeClick.timeMs <= DOUBLE_CLICK_MS &&
+        Math.hypot(vp.x - prevShapeClick.at.x, vp.y - prevShapeClick.at.y) <= DOUBLE_CLICK_PX
+      ) {
+        const cell = this.renderer.cellAt(prevShapeClick.layerId, prevShapeClick.cellFrame);
+        if (cell && cell.art.digest() === prevShapeClick.digest) {
+          this.lastVertexClick = null;
+          this.lastEdgeClick = null;
+          this.tileOffset = prevShapeClick.tileOffset;
+          const state = this.getOrCreateCell(prevShapeClick.layerId, prevShapeClick.cellFrame);
+          this.pickRegions(state, cell.art, [prevShapeClick.region], add);
+          this.onActivateLayer?.(prevShapeClick.layerId);
+          this.beginDrag(vp, {
+            x: raw.x - this.tileOffset.x,
+            y: raw.y - this.tileOffset.y,
+          });
+          this.startVertexDrag();
+          this.publish();
+          this.drawUI();
+          return;
+        }
+      }
+    }
+
     // 2. Shown vertices (top-first across active cells).
     for (const { state, art } of activeStates) {
       if (state.shown.size === 0) continue;
       const v = art.nearestVertex(world, tol);
       if (v && state.shown.has(key(v))) {
+        this.lastEdgeClick = null;
+        const ck = cellKey(state.layerId, state.cellFrame);
+        const now = performance.now();
+        const prevVert = this.lastVertexClick;
+        const isDoubleVert =
+          !!prevVert &&
+          prevVert.cellKey === ck &&
+          prevVert.add === add &&
+          now - prevVert.timeMs <= DOUBLE_CLICK_MS &&
+          same(prevVert.vertex, v) &&
+          Math.hypot(vp.x - prevVert.at.x, vp.y - prevVert.at.y) <= DOUBLE_CLICK_PX;
+        if (isDoubleVert) {
+          this.lastVertexClick = null;
+          this.pickShapeAtVertex(state, art, v, world, add);
+          this.onActivateLayer?.(state.layerId);
+          this.beginDrag(vp, world);
+          this.startVertexDrag();
+          this.publish();
+          this.drawUI();
+          return;
+        }
+
         const k = key(v);
         if (!state.picked.has(k)) {
           if (!add) this.clearAllPicked();
           state.picked.set(k, v);
         } else if (add) {
+          this.lastVertexClick = null;
           state.picked.delete(k);
           this.publish();
           this.drawUI();
           return;
         }
+        this.lastVertexClick = { at: vp, timeMs: now, vertex: v, cellKey: ck, add };
         this.beginDrag(vp, world);
-        const entries: VertexDragEntry[] = [];
-        const allStarts: Px[] = [];
-        for (const s of this.cells.values()) {
-          if (s.picked.size === 0) continue;
-          const starts = [...s.picked.values()];
-          entries.push({ state: s, starts });
-          allStarts.push(...starts);
-        }
-        this.vertexDrag = {
-          entries,
-          allStarts,
-          offset: { x: 0, y: 0 },
-        };
+        this.startVertexDrag();
         this.publish();
         this.drawUI();
         return;
@@ -591,6 +771,7 @@ export class DirectSelectController {
       if (state.shown.size === 0) continue;
       const e = art.nearestEdge(world, edgeTol);
       if (e && state.shown.has(key(e.a)) && state.shown.has(key(e.b))) {
+        this.lastVertexClick = null;
         const ck = cellKey(state.layerId, state.cellFrame);
         const now = performance.now();
         const last = this.lastEdgeClick;
@@ -615,6 +796,8 @@ export class DirectSelectController {
     }
 
     // Empty space or an unrevealed shape: marquee (a tap resolves in handleEnd).
+    this.lastVertexClick = null;
+    this.lastEdgeClick = null;
     this.tileOffset = prevOffset;
     this.marquee.start(vp);
     if (this.selectionShape === "lasso") {
@@ -697,6 +880,7 @@ export class DirectSelectController {
       const dy = vp.y - this.dragPointerOrigin.y;
       if (dx * dx + dy * dy < this.dragMoveThresholdSq) return;
       this.dragPastThreshold = true;
+      this.clearClickHistory();
     }
 
     const raw = this.camera.screenToWorld(vp.x, vp.y);
@@ -838,6 +1022,7 @@ export class DirectSelectController {
         const raw = this.camera.screenToWorld(cur.x, cur.y);
         const canon = this.toCanonical(raw);
         this.tileOffset = canon.offset;
+        let hitShape = false;
         for (const { layerId, cell } of editable) {
           if (cell.art.isEmpty()) continue;
           const region = this.regionAt(cell.art, canon.pt);
@@ -845,10 +1030,22 @@ export class DirectSelectController {
             const state = this.getOrCreateCell(layerId, cell.frame);
             this.showRegions(state, cell.art, [region], add);
             this.onActivateLayer?.(layerId);
+            this.lastShapeClick = {
+              at: cur,
+              timeMs: performance.now(),
+              layerId,
+              cellFrame: cell.frame,
+              digest: cell.art.digest(),
+              region,
+              tileOffset: canon.offset,
+            };
+            hitShape = true;
             break;
           }
         }
+        if (!hitShape) this.lastShapeClick = null;
       } else {
+        this.lastShapeClick = null;
         const toWorld = (p: Point) => this.camera.screenToWorld(p.x, p.y);
         const poly =
           this.selectionShape === "lasso"
@@ -917,6 +1114,7 @@ export class DirectSelectController {
   handleCancel(): void {
     this.edgeDrag = null;
     this.vertexDrag = null;
+    this.clearClickHistory();
     this.resetGesture();
     this.drawUI();
   }

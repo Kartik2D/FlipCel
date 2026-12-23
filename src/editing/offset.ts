@@ -1,10 +1,11 @@
 /**
  * Offset Path Controller.
  *
- * Lasso shapes to capture their silhouette, then drag right to expand outward
- * or left for an inner outline. In Edit Multiple Frames (EMF), each frame cell
- * is captured, previewed, occluded, and committed independently so frames never
- * merge together.
+ * Double-click a shape (Shift+double-click to add more) or lasso shapes to
+ * capture their silhouette, then drag right to expand outward or left for an
+ * inner outline. In Edit Multiple Frames (EMF), each frame cell is captured,
+ * previewed, occluded, and committed independently so frames never merge
+ * together.
  */
 import type { CanvasConfig, Point } from "../geometry/types";
 import type { Camera } from "../render/camera";
@@ -19,6 +20,8 @@ import {
   offsetDragDistance,
   offsetOutsideRings,
   prepareOffset,
+  type OffsetOptions,
+  type OffsetOutlineStyle,
   type OffsetShape,
 } from "../geometry/offset";
 import { wrapPointToTile, wrapRingsToTile } from "../geometry/tiling";
@@ -26,8 +29,10 @@ import {
   colorStore,
   configStore,
   getActiveTileRect,
+  modifiersStore,
   toolSettingsStore,
 } from "../state/index";
+import { isAddToSelectionModifierHeld } from "../input/shortcuts";
 import { commitPaintToCell } from "../vector/paint";
 import {
   BoolOp,
@@ -40,7 +45,12 @@ import {
   type Bounds,
   type Px,
   type Ring,
+  type VectorLayer,
 } from "../vector/kernel";
+
+const DOUBLE_CLICK_MS = 400;
+const DOUBLE_CLICK_PX = 8;
+const LASSO_ACTIVE_PX = 6;
 
 interface OffsetCellTarget {
   layerId: string;
@@ -61,6 +71,9 @@ export class OffsetController {
   private targets: OffsetCellTarget[] = [];
   private marquee = new MarqueeTracker();
   private startVp: Px | null = null;
+  private maxDragDistSq = 0;
+  private capturedOnCurrentGesture = false;
+  private lastTap: { at: Px; timeMs: number } | null = null;
   private behind = false;
   /** World shift from the tile under the cursor back to the canonical tile. */
   private tileShift: Px = { x: 0, y: 0 };
@@ -94,8 +107,31 @@ export class OffsetController {
 
   handleStart(point: Point): void {
     const vp = pixelToViewport(point, this.config);
+    const prevTap = this.lastTap;
+    this.lastTap = null;
+    this.capturedOnCurrentGesture = false;
+
+    if (
+      prevTap &&
+      performance.now() - prevTap.timeMs <= DOUBLE_CLICK_MS &&
+      Math.hypot(vp.x - prevTap.at.x, vp.y - prevTap.at.y) <= DOUBLE_CLICK_PX
+    ) {
+      const add = isAddToSelectionModifierHeld(modifiersStore.get());
+      this.captureShapeAt(vp, add);
+      this.capturedOnCurrentGesture = true;
+      if (this.targets.length > 0) {
+        this.startVp = { x: vp.x, y: vp.y };
+        this.maxDragDistSq = 0;
+        for (const t of this.targets) t.rings = null;
+        this.previewKey = "";
+        this.feedbackLayer.setDrawingState(true);
+      }
+      return;
+    }
+
     if (this.targets.length > 0) {
       this.startVp = { x: vp.x, y: vp.y };
+      this.maxDragDistSq = 0;
       for (const t of this.targets) t.rings = null;
       this.previewKey = "";
       this.feedbackLayer.setDrawingState(true);
@@ -114,6 +150,9 @@ export class OffsetController {
       return;
     }
     if (this.targets.length === 0 || !this.startVp) return;
+    const dx = vp.x - this.startVp.x;
+    const dy = vp.y - this.startVp.y;
+    this.maxDragDistSq = Math.max(this.maxDragDistSq, dx * dx + dy * dy);
     this.pendingVp = vp;
     if (this.rafId !== null) return;
     this.rafId = requestAnimationFrame(() => {
@@ -141,7 +180,18 @@ export class OffsetController {
     const ready = this.targets.filter((t) => t.rings && t.rings.length > 0);
     const behind = this.behind;
     if (ready.length === 0) {
+      if (
+        !this.capturedOnCurrentGesture &&
+        this.startVp &&
+        this.maxDragDistSq <= DOUBLE_CLICK_PX * DOUBLE_CLICK_PX
+      ) {
+        this.lastTap = { at: this.startVp, timeMs: performance.now() };
+      } else {
+        this.lastTap = null;
+      }
+      this.capturedOnCurrentGesture = false;
       this.startVp = null;
+      this.maxDragDistSq = 0;
       for (const t of this.targets) t.rings = null;
       this.previewKey = "";
       this.feedbackLayer.setOffsetPreview(null);
@@ -190,6 +240,9 @@ export class OffsetController {
     this.targets = [];
     this.marquee.reset();
     this.startVp = null;
+    this.maxDragDistSq = 0;
+    this.capturedOnCurrentGesture = false;
+    this.lastTap = null;
     this.behind = false;
     this.previewKey = "";
     this.tileShift = { x: 0, y: 0 };
@@ -244,9 +297,31 @@ export class OffsetController {
     if (this.targets.length === 0 || !startVp) return;
     const zoom = this.camera.zoom || 1;
     const signed = offsetDragDistance(vp.x - startVp.x, zoom);
-    const outsideOnly = toolSettingsStore.get().offset.outsideOnly === true;
+    const settings = toolSettingsStore.get().offset;
+    const outsideOnly = settings.outsideOnly === true;
+    const style: OffsetOutlineStyle =
+      settings.outlineStyle === "straight" ? "straight" : "curvy";
+    const bySharpness = settings.bySharpness === true;
+    const minScale = typeof settings.minThickness === "number" ? settings.minThickness : 0.15;
+    const maxScale = typeof settings.maxThickness === "number" ? settings.maxThickness : 1.0;
+    const smoothness = typeof settings.smoothness === "number" ? settings.smoothness : 0.5;
+    const inverse = typeof settings.inverse === "number" ? settings.inverse : 0;
+    const wobble = settings.wobble === true;
+    const wobbleFrequency =
+      typeof settings.wobbleFrequency === "number" ? settings.wobbleFrequency : 3;
+    const wobbleRegularity =
+      typeof settings.wobbleRegularity === "number" ? settings.wobbleRegularity : 0.5;
+    const wobbleStart = typeof settings.wobbleStart === "number" ? settings.wobbleStart : 0;
+    const wobbleSmoothness =
+      typeof settings.wobbleSmoothness === "number" ? settings.wobbleSmoothness : 0.5;
+    const wobbleMin = typeof settings.wobbleMin === "number" ? settings.wobbleMin : 0.4;
+    const wobbleMax = typeof settings.wobbleMax === "number" ? settings.wobbleMax : 1.2;
     const effective = outsideOnly ? Math.max(0, signed) : signed;
-    const key = `${outsideOnly ? 1 : 0}:${Math.round(effective * zoom)}`;
+    const sharpKey = bySharpness ? `${minScale},${maxScale},${smoothness},${inverse}` : "u";
+    const wobbleKey = wobble
+      ? `${wobbleFrequency},${wobbleRegularity},${wobbleStart},${wobbleSmoothness},${wobbleMin},${wobbleMax}`
+      : "u";
+    const key = `${outsideOnly ? 1 : 0}:${style}:${sharpKey}:${wobbleKey}:${Math.round(effective * zoom)}`;
     if (key === this.previewKey) return;
     this.previewKey = key;
 
@@ -258,12 +333,27 @@ export class OffsetController {
     let anyPreview = false;
 
     for (const target of this.targets) {
+      const options: OffsetOptions = {
+        style,
+        bySharpness,
+        minScale,
+        maxScale,
+        smoothness,
+        inverse,
+        wobble,
+        wobbleFrequency,
+        wobbleRegularity,
+        wobbleStart: wobbleStart + (target.cellFrame ?? 0),
+        wobbleSmoothness,
+        wobbleMin,
+        wobbleMax,
+      };
       const rings =
         distance === 0
           ? []
           : outsideOnly
-            ? offsetOutsideRings(target.shape, distance)
-            : offsetBand(target.shape, distance, effective < 0);
+            ? offsetOutsideRings(target.shape, distance, options)
+            : offsetBand(target.shape, distance, effective < 0, options);
       target.rings = rings.length ? rings : null;
 
       let previewRings = target.rings;
@@ -296,14 +386,129 @@ export class OffsetController {
     );
   }
 
-  private commitLasso(): void {
-    const points = this.marquee.getLassoPoints().map((p) => ({ x: p.x, y: p.y }));
-    const active = this.marquee.hasActiveMarquee("lasso");
-    this.marquee.reset();
-    if (!active || points.length < 3) {
+  private occludersFor(art: VectorLayer): Array<{ rings: Ring[]; bounds: Bounds }> {
+    const occluders: Array<{ rings: Ring[]; bounds: Bounds }> = [];
+    for (const region of art.regions()) {
+      const bounds = ringBounds(region.rings);
+      if (bounds) occluders.push({ rings: region.rings, bounds });
+    }
+    return occluders;
+  }
+
+  /** Capture the filled face under `vp` (or add it to the current capture when `add` is true). */
+  private captureShapeAt(vp: Px, add: boolean): void {
+    const world = this.camera.screenToWorld(vp.x, vp.y);
+    const tile = getActiveTileRect();
+    let canonPt = world;
+    let tileShift: Px = { x: 0, y: 0 };
+    if (tile) {
+      const wrapped = wrapPointToTile(world, tile);
+      canonPt = wrapped.wrapped;
+      tileShift = { x: wrapped.kx * tile.width, y: wrapped.ky * tile.height };
+    }
+
+    const cells = this.renderer.isEmfActive()
+      ? this.renderer.editableCellsTopFirst("all")
+      : this.renderer.editableCellsTopFirst("active");
+
+    let hit: {
+      layerId: string;
+      cellFrame: number | null;
+      art: VectorLayer;
+      rings: Ring[];
+    } | null = null;
+
+    for (const { layerId, cell } of cells) {
+      if (cell.art.isEmpty() || cell.art.faceAt(canonPt) === 0) continue;
+      const copy = cell.art.clone();
+      let raw: Ring[] = [];
+      try {
+        const lifted = copy.splitOffFace(canonPt);
+        try {
+          raw = lifted.regions().flatMap((region) => region.rings);
+        } finally {
+          lifted.free();
+        }
+      } finally {
+        copy.free();
+      }
+      if (raw.length === 0) continue;
+      const united = regionOpRings(raw, [], BoolOp.Union);
+      if (united.length === 0) continue;
+      hit = { layerId, cellFrame: cell.frame, art: cell.art, rings: united };
+      break;
+    }
+
+    if (!hit) {
+      if (!add) this.clear();
+      else scheduler.invalidate(Surface.CHROME);
+      return;
+    }
+
+    this.feedbackLayer.setOffsetPreview(null);
+    this.feedbackLayer.setDrawingState(false);
+    this.startVp = null;
+    this.maxDragDistSq = 0;
+    this.behind = false;
+    this.previewKey = "";
+
+    if (add && this.targets.length > 0) {
+      const existing = this.targets.find(
+        (t) => t.layerId === hit.layerId && t.cellFrame === hit.cellFrame,
+      );
+      if (existing) {
+        const combined = regionOpRings(existing.shape.rings, hit.rings, BoolOp.Union);
+        if (combined.length > 0) existing.shape = prepareOffset(combined);
+        existing.rings = null;
+      } else {
+        this.targets.push({
+          layerId: hit.layerId,
+          cellFrame: hit.cellFrame,
+          shape: prepareOffset(hit.rings),
+          occluders: this.occludersFor(hit.art),
+          rings: null,
+        });
+      }
       scheduler.invalidate(Surface.CHROME);
       return;
     }
+
+    this.targets = [
+      {
+        layerId: hit.layerId,
+        cellFrame: hit.cellFrame,
+        shape: prepareOffset(hit.rings),
+        occluders: this.occludersFor(hit.art),
+        rings: null,
+      },
+    ];
+    this.tileShift = tileShift;
+    scheduler.invalidate(Surface.CHROME);
+  }
+
+  private commitLasso(): void {
+    const start = this.marquee.getStartPoint();
+    const points = this.marquee.getLassoPoints().map((p) => ({ x: p.x, y: p.y }));
+    this.marquee.reset();
+    let maxDistSq = 0;
+    if (start) {
+      for (const p of points) {
+        const dx = p.x - start.x;
+        const dy = p.y - start.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > maxDistSq) maxDistSq = d2;
+      }
+    }
+    if (maxDistSq < LASSO_ACTIVE_PX * LASSO_ACTIVE_PX || points.length < 3) {
+      if (start && maxDistSq <= DOUBLE_CLICK_PX * DOUBLE_CLICK_PX) {
+        this.lastTap = { at: { x: start.x, y: start.y }, timeMs: performance.now() };
+      } else {
+        this.lastTap = null;
+      }
+      scheduler.invalidate(Surface.CHROME);
+      return;
+    }
+    this.lastTap = null;
     const world = points.map((p) => this.camera.screenToWorld(p.x, p.y));
     const ring = polygonRing(world);
     if (!ring) {
@@ -342,16 +547,11 @@ export class OffsetController {
       const united = regionOpRings(raw, [], BoolOp.Union);
       if (united.length === 0) continue;
 
-      const occluders: Array<{ rings: Ring[]; bounds: Bounds }> = [];
-      for (const region of cell.art.regions()) {
-        const bounds = ringBounds(region.rings);
-        if (bounds) occluders.push({ rings: region.rings, bounds });
-      }
       captured.push({
         layerId,
         cellFrame: cell.frame,
         shape: prepareOffset(united),
-        occluders,
+        occluders: this.occludersFor(cell.art),
         rings: null,
       });
     }

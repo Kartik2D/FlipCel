@@ -8,6 +8,7 @@ import {
   StoreController,
 } from "../../state";
 import { timelineStore } from "../../document/document";
+import { historyStateStore } from "../../document/history";
 import {
   editContextStore,
   tileModeStore,
@@ -17,9 +18,9 @@ import { FloatingPanel } from "../primitives/floating-panel";
 import { phosphorIcon, PANEL_ICON_MAP } from "../icons/phosphor";
 import { anchorPanelBelowTrigger, raisePanelZIndex } from "../primitives/panel-anchor";
 import { dockManager } from "../dock/dock-manager";
+import type { DockLayoutState } from "../dock/types";
 import {
   animateCenteredScaleX,
-  FLIPCEL_MOTION_OVERSHOOT_EASING,
   FLIPCEL_MOTION_OVERSHOOT_MS,
 } from "../motion";
 import {
@@ -47,8 +48,25 @@ export class FlipCelTopBarPanel extends FloatingPanel {
   private dockColor = new StoreController(this, colorStore);
   private tool = new StoreController(this, toolStore);
   private timeline = new StoreController(this, timelineStore);
+  private history = new StoreController(this, historyStateStore);
   private tileMode = new StoreController(this, tileModeStore);
   private realTimeLock = new StoreController(this, realTimeLockStore);
+  private stashedWorkspace: {
+    dockState: DockLayoutState;
+    panelVisibility: PanelVisibility[];
+    floatingPanels: Array<{
+      id: string;
+      pinned: boolean;
+      left: string;
+      top: string;
+      right: string;
+      bottom: string;
+      width: string;
+      height: string;
+      blockWidth: number | null;
+      blockHeight: number | null;
+    }>;
+  } | null = null;
   @state() private editContext: EditContextState = { path: [], inPlace: false };
   private unsubEditContext: (() => void) | null = null;
   private unsubDock: (() => void) | null = null;
@@ -59,6 +77,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     );
 
   private dockResizeToken = 0;
+  private topBarJiggleTimer: ReturnType<typeof setTimeout> | null = null;
   private knownTriggerIds = new Set<string>();
   private skipNextDockMotion = true;
 
@@ -419,8 +438,81 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       color: var(--flipcel-accent-contrast, #ffffff);
     }
 
+    .topbar-history {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex: 0 0 auto;
+    }
+
+    .topbar-history-btn {
+      appearance: none;
+      margin: 0;
+      padding: 0;
+      border: none;
+      border-radius: var(--flipcel-content-radius);
+      width: var(--flipcel-dock-control);
+      height: var(--flipcel-dock-control);
+      min-width: var(--flipcel-dock-control);
+      min-height: var(--flipcel-dock-control);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--flipcel-panel-depth, #070707);
+      color: var(--flipcel-panel-border, #8a8a8a);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      flex-shrink: 0;
+    }
+
+    .topbar-history-btn:hover:not(:disabled) {
+      filter: brightness(1.1);
+    }
+
+    .topbar-history-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
     .dock-icons {
       position: relative;
+      transform-origin: center center;
+    }
+
+    :host(:not([docked])) .dock-icons {
+      transition:
+        box-shadow var(--flipcel-motion-quad-duration, 220ms)
+          var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1)),
+        background-color var(--flipcel-motion-quad-duration, 220ms)
+          var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1));
+    }
+
+    :host(:not([docked])) .dock-icons.hide-drop-hover {
+      box-shadow:
+        inset 0 0 0 2px var(--flipcel-accent, #5a74d8),
+        var(--flipcel-dock-shadow, var(--flipcel-shadow-panel, 0 0 10px rgba(5, 0, 0, 0.3)));
+    }
+
+    :host(:not([docked])) .dock-icons.hide-drop-hover > .face {
+      background: color-mix(
+        in srgb,
+        var(--flipcel-accent, #5a74d8) 14%,
+        var(--block-face-bg, var(--flipcel-topbar-surface, #383838))
+      );
+    }
+
+    .dock-icons.topbar-jiggle {
+      animation: flipcel-topbar-jiggle var(--flipcel-motion-overshoot-duration, 420ms)
+        var(--flipcel-motion-overshoot-easing, cubic-bezier(0.22, 1.7, 0.36, 1)) both;
+    }
+
+    @keyframes flipcel-topbar-jiggle {
+      0% {
+        transform: scale(0.985, 0.92);
+      }
+      100% {
+        transform: scale(1, 1);
+      }
     }
 
     /* Edit-in-place breadcrumb: Scene › Symbol — sits under the top dock. */
@@ -737,6 +829,10 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     this.topBarPullGesture = null;
     this.clearDockBtnGestureListeners();
     this.dockBtnGesture = null;
+    if (this.topBarJiggleTimer !== null) {
+      clearTimeout(this.topBarJiggleTimer);
+      this.topBarJiggleTimer = null;
+    }
     document.removeEventListener("pointerdown", this.outsidePointerHandler, true);
     document.removeEventListener(
       "panel-visibility-change",
@@ -779,15 +875,23 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
   private syncVisibilityWithDock() {
     const dockedIds = dockManager.getTopBarDetachedIds();
+    const newlyDetached: string[] = [];
     let changed = false;
     const next = this.panelVisibility.map((p) => {
       if (dockedIds.has(p.id) && (!p.visible || !p.detached)) {
         changed = true;
+        if (!p.detached) newlyDetached.push(p.id);
         return { ...p, visible: true, detached: true };
       }
       return p;
     });
-    if (changed) {
+    if (!changed) return;
+    if (newlyDetached.length > 0 && !this.skipNextDockMotion) {
+      void this.runDockResizeAnimation(newlyDetached[0], () => {
+        this.panelVisibility = next;
+        for (const id of newlyDetached) this.knownTriggerIds.delete(id);
+      });
+    } else {
       this.panelVisibility = next;
     }
   }
@@ -814,8 +918,114 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     });
   }
 
+  /**
+   * Toggle all workspace windows (Tab shortcut):
+   * - If any window (docked or floating) is open, minimize all into the top bar.
+   * - Otherwise, restore the previously minimized workspace back out again.
+   */
+  toggleAllPanels() {
+    const dockedNonTop = [...dockManager.getDockedPanelIds()].filter(
+      (id) => id !== "top-bar",
+    );
+    const dockedSet = new Set(dockedNonTop);
+
+    const visibleFloating: ToggleablePanel[] = [];
+    document.querySelectorAll<HTMLElement>("[data-panel]").forEach((node) => {
+      const id = node.id;
+      if (
+        !id ||
+        id === "top-bar" ||
+        id === "startup-panel" ||
+        id === "functions-panel" ||
+        node.hasAttribute("data-popup") ||
+        dockedSet.has(id)
+      ) {
+        return;
+      }
+      if (node.style.display !== "none" && node.style.visibility !== "hidden") {
+        visibleFloating.push(node as ToggleablePanel);
+      }
+    });
+
+    if (dockedNonTop.length > 0 || visibleFloating.length > 0) {
+      this.stashedWorkspace = {
+        dockState: dockManager.cloneState(),
+        panelVisibility: this.panelVisibility.map((p) => ({ ...p })),
+        floatingPanels: visibleFloating.map((el) => ({
+          id: el.id,
+          pinned: el.pinned,
+          left: el.style.left,
+          top: el.style.top,
+          right: el.style.right,
+          bottom: el.style.bottom,
+          width: el.style.width,
+          height: el.style.height,
+          blockWidth: el.blockWidth,
+          blockHeight: el.blockHeight,
+        })),
+      };
+
+      const entering = this.panelVisibility
+        .filter((p) => p.detached)
+        .map((p) => p.id);
+
+      dockManager.hideAllExceptTopBar();
+      for (const el of visibleFloating) {
+        el.pinned = false;
+        el.style.display = "none";
+      }
+
+      void this.runDockResizeAnimation("all", () => {
+        this.panelVisibility = this.panelVisibility.map((p) => ({
+          ...p,
+          visible: false,
+          detached: false,
+        }));
+        if (entering.length > 0) this.markEntering(entering);
+      });
+      return;
+    }
+
+    const stash = this.stashedWorkspace;
+    if (!stash) return;
+    this.stashedWorkspace = null;
+
+    void this.runDockResizeAnimation("all", () => {
+      this.panelVisibility = stash.panelVisibility.map((p) => ({ ...p }));
+      this.knownTriggerIds = new Set(
+        this.panelVisibility.filter((p) => !p.detached).map((p) => p.id),
+      );
+      dockManager.restoreStateSnapshot(stash.dockState);
+
+      for (const saved of stash.floatingPanels) {
+        const el = document.getElementById(saved.id) as ToggleablePanel | null;
+        if (!el || dockManager.isPanelDocked(saved.id)) continue;
+        el.pinned = saved.pinned;
+        el.blockWidth = saved.blockWidth;
+        el.blockHeight = saved.blockHeight;
+        if (saved.width) el.style.width = saved.width;
+        else el.style.removeProperty("width");
+        if (saved.height) el.style.height = saved.height;
+        else el.style.removeProperty("height");
+        if (saved.left) el.style.left = saved.left;
+        else el.style.removeProperty("left");
+        if (saved.top) el.style.top = saved.top;
+        else el.style.removeProperty("top");
+        if (saved.right) el.style.right = saved.right;
+        else el.style.removeProperty("right");
+        if (saved.bottom) el.style.bottom = saved.bottom;
+        else el.style.removeProperty("bottom");
+        el.style.visibility = "";
+        el.style.display = "";
+        raisePanelZIndex(el);
+        el.playShowAnimation?.();
+      }
+    });
+  }
+
   /** Restore dock layout and panel positions/sizes. Keeps Settings open. */
   resetUi() {
+    this.stashedWorkspace = null;
     this.removeAttribute("has-float-pos");
     super.resetLayout();
     this.pinned = true;
@@ -852,129 +1062,61 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     return this.renderRoot.querySelector(".dock-icons");
   }
 
-  private groupSelectorFor(panelId: string): string {
-    return LEFT_PANEL_ID_SET.has(panelId) ? ".topbar-left-group" : ".dock-group-panels";
-  }
-
-  private isVerticalDock(): boolean {
-    if (!this.docked) return false;
-    const side = this.getAttribute("dock-side");
-    return side === "left" || side === "right";
+  private playTopBarJiggle() {
+    const dock = this.iconsDockEl();
+    if (!dock) return;
+    dock.classList.remove("topbar-jiggle");
+    void dock.offsetWidth;
+    dock.classList.add("topbar-jiggle");
+    if (this.topBarJiggleTimer !== null) {
+      clearTimeout(this.topBarJiggleTimer);
+    }
+    this.topBarJiggleTimer = setTimeout(() => {
+      this.topBarJiggleTimer = null;
+      dock.classList.remove("topbar-jiggle");
+    }, FLIPCEL_MOTION_OVERSHOOT_MS + 40);
   }
 
   /**
-   * Grow/shrink the inset group background with the same overshoot as the button pop.
-   * The docked bar fills its slot, so the outer shell width never changes — the group
-   * that gained or lost the toggle is what has to move.
+   * Jiggle the entire top bar with overshoot when a panel leaves or returns.
+   * Floating: FLIP scaleX the whole bar across its width change (or pulse if unchanged).
+   * Docked: pulse both the top bar content and its dock slot shell in lockstep.
    */
-  private async runDockResizeAnimation(panelId: string, mutate: () => void) {
+  private async runDockResizeAnimation(_panelId: string, mutate: () => void) {
     if (this.skipNextDockMotion) {
       mutate();
       return;
     }
 
+    const token = ++this.dockResizeToken;
+
     if (this.docked) {
       mutate();
       await this.updateComplete;
+      if (token !== this.dockResizeToken) return;
       dockManager.syncDom();
+      this.playTopBarJiggle();
+      dockManager.triggerTopBarJiggle();
       return;
     }
 
-    const token = ++this.dockResizeToken;
-    const selector = this.groupSelectorFor(panelId);
-    const before = this.renderRoot.querySelector<HTMLElement>(selector);
-    const fromWidth = before?.offsetWidth ?? 0;
-    const fromHeight = before?.offsetHeight ?? 0;
     const fromDockWidth = this.iconsDockEl()?.offsetWidth ?? 0;
 
     mutate();
     await this.updateComplete;
     if (token !== this.dockResizeToken) return;
 
-    const group = this.renderRoot.querySelector<HTMLElement>(selector);
-    if (group && (await this.animateGroupBox(group, fromWidth, fromHeight, token))) return;
-
-    if (this.docked) return;
     const dock = this.iconsDockEl();
     if (!dock) return;
-    await animateCenteredScaleX(dock, fromDockWidth, undefined, {
-      baseTransform: "none",
-      isCurrent: () => token === this.dockResizeToken,
-    });
-  }
-
-  /** Animate the group box so its background grows/shrinks instead of snapping. Returns false if size didn't change. */
-  private animateGroupBox(
-    el: HTMLElement,
-    fromWidth: number,
-    fromHeight: number,
-    token: number,
-  ): Promise<boolean> {
-    const vertical = this.isVerticalDock();
-    el.style.transition = "none";
-    el.style.width = "";
-    el.style.height = "";
-    const row = el.querySelector<HTMLElement>(".dock-btn")?.offsetHeight ?? 0;
-    const wraps = row > 0 && el.offsetHeight > row + 16;
-    if (!vertical && !wraps) el.style.flexWrap = "nowrap";
-    const targetWidth = el.offsetWidth;
-    const targetHeight = el.offsetHeight;
-
-    const axes: Array<"width" | "height"> = [];
-    if (targetWidth >= 0.5 && (fromWidth < 0.5 || Math.abs(targetWidth - fromWidth) >= 0.5)) {
-      axes.push("width");
+    const toDockWidth = dock.offsetWidth;
+    if (fromDockWidth >= 0.5 && toDockWidth >= 0.5 && Math.abs(toDockWidth - fromDockWidth) >= 0.5) {
+      await animateCenteredScaleX(dock, fromDockWidth, toDockWidth, {
+        baseTransform: "none",
+        isCurrent: () => token === this.dockResizeToken,
+      });
+    } else {
+      this.playTopBarJiggle();
     }
-    if (targetHeight >= 0.5 && (fromHeight < 0.5 || Math.abs(targetHeight - fromHeight) >= 0.5)) {
-      axes.push("height");
-    }
-    if (axes.length === 0) {
-      el.style.flexWrap = "";
-      el.style.transition = "";
-      return Promise.resolve(false);
-    }
-
-    const startWidth = fromWidth < 0.5 ? targetWidth * 0.55 : fromWidth;
-    const startHeight = fromHeight < 0.5 ? targetHeight * 0.55 : fromHeight;
-    el.style.overflow = "visible";
-    el.style.flexShrink = "0";
-    el.style.minWidth = "0";
-    el.style.minHeight = "0";
-    if (axes.includes("width")) el.style.width = `${startWidth}px`;
-    if (axes.includes("height")) el.style.height = `${startHeight}px`;
-    void el.offsetWidth;
-
-    const pending = new Set(axes);
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        el.removeEventListener("transitionend", onEnd);
-        window.clearTimeout(fallback);
-        if (token === this.dockResizeToken) {
-          el.style.transition = "";
-          el.style.width = "";
-          el.style.height = "";
-          el.style.minWidth = "";
-          el.style.minHeight = "";
-          el.style.flexWrap = "";
-          el.style.flexShrink = "";
-          el.style.overflow = "";
-        }
-        resolve(true);
-      };
-      const onEnd = (e: TransitionEvent) => {
-        if (e.target !== el || !pending.has(e.propertyName as "width" | "height")) return;
-        pending.delete(e.propertyName as "width" | "height");
-        if (pending.size === 0) finish();
-      };
-      el.addEventListener("transitionend", onEnd);
-      const fallback = window.setTimeout(finish, FLIPCEL_MOTION_OVERSHOOT_MS + 80);
-      const timing = `${FLIPCEL_MOTION_OVERSHOOT_MS}ms ${FLIPCEL_MOTION_OVERSHOOT_EASING}`;
-      el.style.transition = axes.map((axis) => `${axis} ${timing}`).join(", ");
-      if (axes.includes("width")) el.style.width = `${targetWidth}px`;
-      if (axes.includes("height")) el.style.height = `${targetHeight}px`;
-    });
   }
 
   private markEntering(ids: string[]) {
@@ -1535,10 +1677,11 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     const entering = new Set(this.enteringPanelIds);
     const currentToolName = getTool(this.tool.value)?.name ?? "Tools";
     const floating = !this.docked;
+    const hideDropHover = dockManager.isTopBarHideHover();
 
     return html`
       <div
-        class="block dock-icons"
+        class="block dock-icons ${hideDropHover ? "hide-drop-hover" : ""}"
         @pointerdown=${(e: PointerEvent) => this.onTopBarDockedPullDown(e)}
       >
         <div class="face">
@@ -1563,6 +1706,28 @@ export class FlipCelTopBarPanel extends FloatingPanel {
                     )}
                   </div>`
                 : nothing}
+              <div class="topbar-history" data-interactive>
+                <button
+                  type="button"
+                  class="topbar-history-btn"
+                  aria-label="Undo"
+                  title="Undo"
+                  ?disabled=${!this.history.value.canUndo}
+                  @click=${() => this.emit("undo")}
+                >
+                  ${phosphorIcon("arrow-counter-clockwise", 14)}
+                </button>
+                <button
+                  type="button"
+                  class="topbar-history-btn"
+                  aria-label="Redo"
+                  title="Redo"
+                  ?disabled=${!this.history.value.canRedo}
+                  @click=${() => this.emit("redo")}
+                >
+                  ${phosphorIcon("arrow-clockwise", 14)}
+                </button>
+              </div>
             </div>
             ${this.renderPlaybackControls()}
             ${centerTriggers.length > 0

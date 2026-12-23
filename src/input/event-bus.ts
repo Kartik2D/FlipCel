@@ -81,6 +81,7 @@ export const Events = {
 
   // Timeline
   PLAY_TOGGLE: "timeline:play-toggle",
+  TOGGLE_PANELS: "ui:toggle-panels",
   /** Delete / Backspace: remove the current selection. */
   DELETE_SELECTION: "edit:delete-selection",
   /** F8: convert the stage selection into a new symbol. */

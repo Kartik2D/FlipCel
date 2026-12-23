@@ -361,15 +361,26 @@ export class UnifiedInputManager {
       return;
     }
 
-    // If we were still deferring a touch draw, end it without creating a dot.
+    // If we were still deferring a touch draw, end it without creating a dot
+    // (except on the Offset tool, where taps drive double-tap shape selection).
     if (
       this.pendingTouchDraw &&
       this.pendingTouchDraw.pointerId === e.pointerId &&
       this.gestureState === "idle"
     ) {
+      const pending = this.pendingTouchDraw;
       this.pendingTouchDraw = null;
       this.primaryPointerId = null;
       this.lastPressure = null;
+      if (this.currentTool === "offset") {
+        this.startDrawingFromClient(
+          pending.lastClientX,
+          pending.lastClientY,
+          pending.lastPressure,
+          e.pointerId,
+        );
+        this.endDrawing();
+      }
       return;
     }
 
@@ -528,6 +539,11 @@ export class UnifiedInputManager {
     if (action === "edit.toSymbol") {
       e.preventDefault();
       bus.emit(Events.CONVERT_TO_SYMBOL, null);
+      return;
+    }
+    if (action === "edit.togglePanels") {
+      e.preventDefault();
+      bus.emit(Events.TOGGLE_PANELS, null);
       return;
     }
 

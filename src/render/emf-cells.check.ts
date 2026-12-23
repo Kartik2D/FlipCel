@@ -149,5 +149,85 @@ function makeRenderer() {
   check("leaving EMF deactivates it", !r.isEmfActive());
 }
 
+// Multi-frame Extract Layer preserves per-frame cells on the destination layer.
+{
+  const r = makeRenderer();
+  r.createLayer("C", "C");
+  r.liftAll("active"); // lifts A:0 and A:5
+  r.moveSelectionToLayer("C");
+  r.placeSelection();
+  check("extract layer created 2 frame cells on C", r.cellsOf("C").length === 2);
+  check("C frame 0 has frame 0 art only", r.cellAt("C", 0)!.art.faceAt({ x: 25, y: 25 }) !== 0 && r.cellAt("C", 0)!.art.faceAt({ x: 225, y: 25 }) === 0);
+  check("C frame 5 has frame 5 art only", r.cellAt("C", 5)!.art.faceAt({ x: 225, y: 25 }) !== 0 && r.cellAt("C", 5)!.art.faceAt({ x: 25, y: 25 }) === 0);
+}
+
+// DocumentManager: straddling-hold commit + Undo/Redo EMF persistence.
+{
+  const { DocumentManager } = await import("../document/document");
+  const { decodeContent } = await import("../vector/content");
+  const r = new StageRenderer(fakeCanvas, {
+    viewportWidth: 100,
+    viewportHeight: 100,
+    pixelWidth: 100,
+    pixelHeight: 100,
+  } as never);
+  const doc = new DocumentManager(r);
+  doc.loadSerialized({
+    version: 4,
+    stage: { width: 800, height: 600, color: "#ffffff" },
+    frameRate: 12,
+    duration: 10,
+    palette: ["#ff0000", "#00ff00"],
+    tracks: [
+      {
+        id: "L1",
+        name: "Layer 1",
+        visible: true,
+        locked: false,
+        kind: "vector",
+        keyframes: [
+          // Holds across frames 0..4 (straddles EMF range [2, 6]!)
+          { frameIndex: 0, contentId: "c0", holdUntil: 4 },
+          { frameIndex: 5, contentId: "c5", holdUntil: 9 },
+        ],
+      },
+    ],
+    content: {
+      c0: squareJson(0, 1),
+      c5: squareJson(200, 1),
+    },
+  });
+
+  const beforeState = doc.captureState();
+  doc.gotoFrame(3);
+  doc.setEditMultipleFrames(true, { layerIds: ["L1"], start: 2, end: 6 });
+  check("DocumentManager entered EMF", doc.isEditMultipleFrames());
+  check("straddling keyframe at frame 0 loaded into overlay", r.cellAt("L1", 0) !== null);
+  check("in-range keyframe at frame 5 loaded into overlay", r.cellAt("L1", 5) !== null);
+
+  // Move both frames down by +80 in Y and commit.
+  r.liftAll("all");
+  r.transformSelection([1, 0, 0, 1, 0, 80]);
+  r.placeSelection();
+  const committed = doc.commitDirtyLayerContent();
+  check("straddling + in-range EMF edit committed", committed);
+
+  // Verify frame 0's straddling keyframe was NOT dropped!
+  const kf0Json = doc.getExactKeyframeContentAtFrame("L1", 0) ?? "";
+  const kf5Json = doc.getExactKeyframeContentAtFrame("L1", 5) ?? "";
+  const art0 = VectorLayer.fromBytes(decodeContent(kf0Json).map);
+  const art5 = VectorLayer.fromBytes(decodeContent(kf5Json).map);
+  check("straddling hold keyframe (frame 0) saved moved geometry", art0.faceAt({ x: 25, y: 105 }) !== 0);
+  check("in-range keyframe (frame 5) saved moved geometry", art5.faceAt({ x: 225, y: 105 }) !== 0);
+  art0.free();
+  art5.free();
+
+  // Undo (`applyState`) while EMF is active keeps EMF active and restores cells.
+  doc.applyState(beforeState, "L1");
+  check("Undo keeps EMF active", doc.isEditMultipleFrames());
+  check("Undo restored frame 0 cell position", r.cellAt("L1", 0)!.art.faceAt({ x: 25, y: 25 }) !== 0);
+  check("Undo restored frame 5 cell position", r.cellAt("L1", 5)!.art.faceAt({ x: 225, y: 25 }) !== 0);
+}
+
 console.log(failures === 0 ? "\nemf.check: all passed" : `\nemf.check: ${failures} FAILED`);
 if (failures > 0) process.exit(1);

@@ -234,23 +234,18 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
       </div>
       ${m.tags.length > 0
         ? html`
-            <select
-              class="tag-select"
-              data-interactive
+            <flipcel-dropdown
+              label="Start at tag…"
               .value=${currentTag}
-              @change=${(e: Event) => {
-                const id = (e.target as HTMLSelectElement).value;
-                const tag = m.tags.find((t) => t.id === id);
+              .options=${m.tags.map((t) => ({
+                value: t.id,
+                label: `${t.name} (${t.start + 1}–${t.end + 1})`,
+              }))}
+              @change=${(e: CustomEvent<{ value: string }>) => {
+                const tag = m.tags.find((t) => t.id === e.detail.value);
                 if (tag) this.setPlayback({ firstFrame: tag.start });
               }}
-            >
-              <option value="">Start at tag…</option>
-              ${m.tags.map(
-                (t) => html`<option value=${t.id} ?selected=${t.id === currentTag}>
-                  ${t.name} (${t.start + 1}–${t.end + 1})
-                </option>`,
-              )}
-            </select>
+            ></flipcel-dropdown>
           `
         : nothing}
       <flipcel-slider

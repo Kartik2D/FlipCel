@@ -136,6 +136,11 @@ export class ToolSession {
     this.offsetController.clear();
   }
 
+  /** Whether an offset capture or lasso is currently active. */
+  hasActiveOffsetCapture(): boolean {
+    return this.offsetController.hasActiveCapture();
+  }
+
   /** Paint the offset lasso or captured per-cell outlines onto ChromeLayer. */
   paintOffsetChrome(): void {
     this.offsetController.paintUI();

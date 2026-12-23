@@ -91,7 +91,7 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
   "tool.offset": {
     id: "tool.offset",
     title: "Offset",
-    body: "Draw a lasso around shapes, then drag right to expand outward or left for an inner outline. The offset follows the outer edge of everything inside the lasso. Outside path places the expanded outline behind existing art.",
+    body: "Double-click a shape or draw a lasso around shapes, then drag right to expand outward or left for an inner outline. Choose Curvy or Straight corners, enable By sharpness (with Inverse) to vary weight between lines and corners, or enable Wobble for boiling thickness variation.",
     section: "Tools",
   },
   "tool.fill": {
@@ -109,7 +109,7 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
   "tool.direct-select": {
     id: "tool.direct-select",
     title: "Direct Select",
-    body: "Drag a box or lasso to grab points. Shift adds more, or keeps a box square.",
+    body: "Click a shape to show its points, or double-click to select them all. Drag a box or lasso to grab points. Shift adds more, or keeps a box square.",
     section: "Tools",
   },
   "tool.create-points": {

@@ -76,16 +76,10 @@ export class FlipCelGlbImportPopup extends PopupWindow {
       white-space: nowrap;
     }
 
-    .field select {
+    .field flipcel-dropdown {
       flex: 1;
       min-width: 0;
       max-width: 175px;
-      padding: 4px 6px;
-      border-radius: 5px;
-      border: 1px solid var(--flipcel-border, rgba(0, 0, 0, 0.16));
-      background: var(--flipcel-surface, #fff);
-      color: var(--flipcel-text-primary, #222);
-      font-size: 12px;
     }
 
     .field input[type="number"] {
@@ -287,38 +281,34 @@ export class FlipCelGlbImportPopup extends PopupWindow {
       ${this.summaryText ? html`<p class="summary">${this.summaryText}</p>` : ""}
       <div class="opt-row" data-interactive>
         <div class="field">
-          <label for="glb-cam">Camera</label>
-          <select
-            id="glb-cam"
+          <label>Camera</label>
+          <flipcel-dropdown
             .value=${String(this.cameraIndex)}
-            @change=${(e: Event) => {
-              this.cameraIndex = Number((e.target as HTMLSelectElement).value);
+            .options=${[
+              { value: "-1", label: "Auto Frame" },
+              ...(s?.cameras ?? []).map((c) => ({ value: String(c.index), label: c.name })),
+            ]}
+            @change=${(e: CustomEvent<{ value: string }>) => {
+              this.cameraIndex = Number(e.detail.value);
             }}
-          >
-            <option value="-1">Auto Frame</option>
-            ${(s?.cameras ?? []).map(
-              (c) => html`<option value=${String(c.index)}>${c.name}</option>`,
-            )}
-          </select>
+          ></flipcel-dropdown>
         </div>
 
         <div class="field">
-          <label for="glb-anim">Animation</label>
-          <select
-            id="glb-anim"
+          <label>Animation</label>
+          <flipcel-dropdown
             .value=${String(this.animationIndex)}
-            @change=${(e: Event) => {
-              this.onAnimationChange(Number((e.target as HTMLSelectElement).value));
+            .options=${[
+              { value: "-1", label: "Static Pose" },
+              ...((s?.animations.length ?? 0) > 1
+                ? [{ value: "-2", label: "All Animations (Combined)" }]
+                : []),
+              ...(s?.animations ?? []).map((a) => ({ value: String(a.index), label: a.name })),
+            ]}
+            @change=${(e: CustomEvent<{ value: string }>) => {
+              this.onAnimationChange(Number(e.detail.value));
             }}
-          >
-            <option value="-1">Static Pose</option>
-            ${(s?.animations.length ?? 0) > 1
-              ? html`<option value="-2">All Animations (Combined)</option>`
-              : ""}
-            ${(s?.animations ?? []).map(
-              (a) => html`<option value=${String(a.index)}>${a.name}</option>`,
-            )}
-          </select>
+          ></flipcel-dropdown>
         </div>
 
         ${isAnimated
@@ -372,17 +362,17 @@ export class FlipCelGlbImportPopup extends PopupWindow {
           : ""}
 
         <div class="field">
-          <label for="glb-color">Color Mode</label>
-          <select
-            id="glb-color"
+          <label>Color Mode</label>
+          <flipcel-dropdown
             .value=${this.colorMode}
-            @change=${(e: Event) => {
-              this.colorMode = (e.target as HTMLSelectElement).value as GlbColorMode;
+            .options=${[
+              { value: "materials", label: "Material Colors" },
+              { value: "random", label: "Random per Object" },
+            ]}
+            @change=${(e: CustomEvent<{ value: string }>) => {
+              this.colorMode = e.detail.value as GlbColorMode;
             }}
-          >
-            <option value="materials">Material Colors</option>
-            <option value="random">Random per Object</option>
-          </select>
+          ></flipcel-dropdown>
         </div>
 
         <blocky-button
@@ -399,19 +389,17 @@ export class FlipCelGlbImportPopup extends PopupWindow {
         ${this.shadows
           ? html`
               <div class="field">
-                <label for="glb-light">Light Source</label>
-                <select
-                  id="glb-light"
+                <label>Light Source</label>
+                <flipcel-dropdown
                   .value=${String(this.lightIndex)}
-                  @change=${(e: Event) => {
-                    this.lightIndex = Number((e.target as HTMLSelectElement).value);
+                  .options=${[
+                    { value: "-1", label: "Custom Light" },
+                    ...(s?.lights ?? []).map((l) => ({ value: String(l.index), label: l.name })),
+                  ]}
+                  @change=${(e: CustomEvent<{ value: string }>) => {
+                    this.lightIndex = Number(e.detail.value);
                   }}
-                >
-                  <option value="-1">Custom Light</option>
-                  ${(s?.lights ?? []).map(
-                    (l) => html`<option value=${String(l.index)}>${l.name}</option>`,
-                  )}
-                </select>
+                ></flipcel-dropdown>
               </div>
               ${this.lightIndex === -1
                 ? html`

@@ -106,7 +106,7 @@ export const DOCKABLE_PANELS: Record<string, DockablePanelMeta> = {
     id: "tools-panel",
     title: "Tools",
     icon: "paint-brush",
-    preferredWidth: 78,
+    preferredWidth: 52,
     preferredHeight: 310,
     minWidth: 42,
     minHeight: 100,
