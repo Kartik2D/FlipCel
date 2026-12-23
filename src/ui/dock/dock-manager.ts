@@ -22,8 +22,8 @@ import {
 const DOCK_STORAGE_KEY = "flipcel.dock.v3";
 const MIN_CANVAS_W = 240;
 const MIN_CANVAS_H = 160;
-const MIN_LANE_SIZE = 56;
-const MIN_SLOT_SIZE = 72;
+const MIN_LANE_SIZE = 38;
+const MIN_SLOT_SIZE = 38;
 const EDGE_HIT_PX = 40;
 
 const TOP_BAR_SET = new Set<string>(TOP_BAR_PANEL_IDS);
@@ -41,7 +41,7 @@ export function defaultDockLayout(): DockLayoutState {
       top: [
         {
           id: "lane-top-bar",
-          size: 84,
+          size: 48,
           slots: [
             {
               id: "slot-top-bar",
@@ -55,7 +55,7 @@ export function defaultDockLayout(): DockLayoutState {
       right: [
         {
           id: "lane-right-tools",
-          size: 126,
+          size: 82,
           slots: [
             {
               id: "slot-tools",
@@ -66,7 +66,7 @@ export function defaultDockLayout(): DockLayoutState {
         },
         {
           id: "lane-right-inspector",
-          size: 292,
+          size: 236,
           slots: [
             {
               id: "slot-color",
@@ -84,7 +84,7 @@ export function defaultDockLayout(): DockLayoutState {
       bottom: [
         {
           id: "lane-bottom-layers",
-          size: 256,
+          size: 172,
           slots: [
             {
               id: "slot-layers",
@@ -251,13 +251,19 @@ class DockManager {
         const rawSize =
           typeof laneObj.size === "number" && Number.isFinite(laneObj.size)
             ? Math.max(MIN_LANE_SIZE, laneObj.size)
-            : 260;
+            : 220;
         const size =
-          laneObj.id === "lane-top-bar" && (rawSize === 92 || rawSize === 68 || rawSize === 76)
-            ? 84
-            : laneObj.id === "lane-left-tools" && rawSize === 118
-              ? 126
-              : rawSize;
+          laneObj.id === "lane-top-bar" &&
+          (rawSize === 92 || rawSize === 84 || rawSize === 76 || rawSize === 68)
+            ? 48
+            : (laneObj.id === "lane-left-tools" || laneObj.id === "lane-right-tools") &&
+                (rawSize === 118 || rawSize === 126)
+              ? 82
+              : laneObj.id === "lane-right-inspector" && rawSize === 292
+                ? 236
+                : laneObj.id === "lane-bottom-layers" && (rawSize === 256 || rawSize === 240)
+                  ? 172
+                  : rawSize;
         result.push({
           id: typeof laneObj.id === "string" && laneObj.id ? laneObj.id : nextId("lane"),
           size,
@@ -279,7 +285,7 @@ class DockManager {
     if (legacyTopBarDocked === true && !seen.has("top-bar")) {
       lanes.top.unshift({
         id: "lane-top-bar",
-        size: 84,
+        size: 48,
         slots: [
           {
             id: "slot-top-bar",

@@ -203,6 +203,41 @@ impl VectorMap {
         }
     }
 
+    /// Batched `replaceChain`: `chains` is `[chainCount, (vertCount, x, y, ...) * chainCount]`
+    /// and `rings` is a packed ring set with one ring per chain. Returns 1/0 per chain.
+    #[wasm_bindgen(js_name = replaceChains)]
+    pub fn replace_chains(&mut self, chains: &[i32], rings_data: &[i32]) -> Vec<u8> {
+        let mut parsed_chains: Vec<Vec<(i32, i32)>> = Vec::new();
+        let mut at = 0usize;
+        if let Some(&count) = chains.get(at) {
+            at += 1;
+            for _ in 0..count.max(0) {
+                let Some(&vc) = chains.get(at) else { break };
+                at += 1;
+                let vc = vc.max(0) as usize;
+                let mut pts = Vec::with_capacity(vc);
+                for _ in 0..vc {
+                    if at + 2 > chains.len() {
+                        break;
+                    }
+                    pts.push((chains[at], chains[at + 1]));
+                    at += 2;
+                }
+                parsed_chains.push(pts);
+            }
+        }
+        let parsed_rings = parse_rings(rings_data);
+        let pair_count = parsed_chains.len().min(parsed_rings.len());
+        let refs: Vec<(&[(i32, i32)], &[Seg])> = (0..pair_count)
+            .map(|i| (parsed_chains[i].as_slice(), parsed_rings[i].segs.as_slice()))
+            .collect();
+        self.map
+            .replace_chains(&refs)
+            .into_iter()
+            .map(|b| if b { 1 } else { 0 })
+            .collect()
+    }
+
     #[wasm_bindgen(js_name = removeEdge)]
     #[allow(clippy::too_many_arguments)]
     pub fn remove_edge(&mut self, ax: i32, ay: i32, bx: i32, by: i32, has_ctrl: bool, cx: i32, cy: i32) -> bool {
@@ -288,6 +323,15 @@ impl VectorMap {
             out.extend(pack_rings(&rings));
         }
         out
+    }
+
+    /// Exact silhouette of all painted faces as a packed ring set (twips).
+    pub fn silhouette(&self) -> Vec<i32> {
+        let rings = self.map.silhouette();
+        if rings.is_empty() {
+            return Vec::new();
+        }
+        pack_rings(&rings)
     }
 
     /// Every edge in pixels: `ax, ay, bx, by, hasCtrl, cx, cy`.

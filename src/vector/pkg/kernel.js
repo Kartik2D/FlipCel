@@ -274,6 +274,40 @@ export class VectorMap {
         return ret !== 0;
     }
     /**
+     * Batched `replaceChain`: `chains` is `[chainCount, (vertCount, x, y, ...) * chainCount]`
+     * and `rings` is a packed ring set with one ring per chain. Returns 1/0 per chain.
+     * @param {Int32Array | number[]} chains
+     * @param {Int32Array | number[]} rings_data
+     * @returns {Uint8Array}
+     */
+    replaceChains(chains, rings_data) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray32ToWasm0(chains, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(rings_data, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
+            throw e;
+        }
+        const ret = wasm.vectormap_replaceChains(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        var v3 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v3;
+    }
+    /**
+     * Exact silhouette of all painted faces as a packed ring set (twips).
+     * @returns {Int32Array}
+     */
+    silhouette() {
+        const ret = wasm.vectormap_silhouette(this.__wbg_ptr);
+        var v1 = getArrayI32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * @param {number} x
      * @param {number} y
      * @returns {VectorMap}

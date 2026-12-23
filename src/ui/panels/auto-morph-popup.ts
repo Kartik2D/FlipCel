@@ -1,6 +1,7 @@
 import { html, css, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { PopupWindow } from "../primitives/popup-window";
+import type { FlipCelSlider } from "../primitives/slider";
 import {
   anchorPanelBelowTrigger,
   raisePanelZIndex,
@@ -101,35 +102,32 @@ export class FlipCelAutoMorphPopup extends PopupWindow {
   render() {
     return this.renderPopupBlock(html`
       <p class="hint">Fill holds toward the next drawing</p>
-      <div class="mode-row">
+      <div class="segmented">
         <blocky-button
           flat
           stretch
-          ?accent=${this.mode === "every"}
+          ?active=${this.mode === "every"}
           @click=${() => (this.mode = "every")}
         >Every frame</blocky-button>
         <blocky-button
           flat
           stretch
-          ?accent=${this.mode === "divisions"}
+          ?active=${this.mode === "divisions"}
           @click=${() => (this.mode = "divisions")}
         >Divisions</blocky-button>
       </div>
       ${this.mode === "divisions"
         ? html`
-            <label class="divisions-row">
-              <span>Divisions: ${this.divisions}</span>
-              <input
-                type="range"
-                min="2"
-                max="12"
-                step="1"
-                .value=${String(this.divisions)}
-                @input=${(e: Event) => {
-                  this.divisions = Number((e.target as HTMLInputElement).value);
-                }}
-              />
-            </label>
+            <flipcel-slider
+              label="Divisions"
+              .min=${2}
+              .max=${12}
+              .step=${1}
+              .value=${this.divisions}
+              @input=${(e: Event) => {
+                this.divisions = Math.round((e.currentTarget as FlipCelSlider).value);
+              }}
+            ></flipcel-slider>
           `
         : nothing}
       <blocky-button flat accent stretch @click=${() => this.apply()}

@@ -226,7 +226,7 @@ export class Block extends LitElement {
       if (el instanceof HTMLElement) {
         if (el.hasAttribute("data-interactive")) return false;
         const tag = el.tagName.toLowerCase();
-        if (tag === "button" || tag === "input" || tag === "blocky-button") return false;
+        if (tag === "button" || tag === "input" || tag === "select" || tag === "blocky-button" || tag === "flipcel-slider") return false;
         if (el.hasAttribute("data-drag-handle")) return true;
       }
     }
@@ -243,7 +243,7 @@ export class Block extends LitElement {
           return false;
         }
         const tag = el.tagName.toLowerCase();
-        if (tag === "button" || tag === "input" || tag === "blocky-button") {
+        if (tag === "button" || tag === "input" || tag === "select" || tag === "blocky-button" || tag === "flipcel-slider") {
           return false;
         }
         if (tag === "h3" || tag === "span" || tag === "p") continue;

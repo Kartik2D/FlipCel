@@ -1154,3 +1154,20 @@ fn moving_vertices_carries_their_controls() {
     assert!(!map.move_vertices(&[((200, -400), (300, -400)), ((99, 99), (0, 0))]));
     assert_eq!(map.digest(), digest);
 }
+
+#[test]
+fn silhouette_matches_union_of_touching_faces_and_holes() {
+    let mut map = Map::new();
+    // Two touching squares with different fills + a hole punched in the middle.
+    paint(&mut map, sq(0, 0, 100, 100), 1);
+    paint(&mut map, sq(100, 0, 200, 100), 2);
+    map.paint(&[sq(80, 30, 120, 70)], EMPTY, Mode::Erase);
+    let sil = map.silhouette();
+    assert_eq!(sil.len(), 2, "outer boundary + 1 hole");
+    let mut check_map = Map::new();
+    check_map.paint(&sil, 1, Mode::Over);
+    assert_eq!(at(&check_map, 50, 50), 1);
+    assert_eq!(at(&check_map, 150, 50), 1);
+    assert_eq!(at(&check_map, 100, 50), EMPTY);
+    assert_eq!(at(&check_map, -10, 50), EMPTY);
+}

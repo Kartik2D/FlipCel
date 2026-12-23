@@ -12,7 +12,7 @@ export const timelinePanelStyles = css`
     justify-content: space-between;
     width: var(--layers-side-width, 168px);
     flex: 0 0 auto;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
   }
 
@@ -20,7 +20,7 @@ export const timelinePanelStyles = css`
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     flex: 0 0 auto;
   }
 
@@ -29,26 +29,27 @@ export const timelinePanelStyles = css`
     flex-direction: row;
     align-items: center;
     justify-content: flex-end;
-    gap: 3px;
-    flex: 1 1 auto;
+    gap: 2px;
+    flex: 0 1 auto;
     min-width: 0;
     margin-left: auto;
   }
 
   .timeline-actions .tl-btn {
-    min-width: 24px;
-    padding: 0 4px;
-    font-size: 11px;
+    min-width: 19px;
+    padding: 0 3.5px;
+    font-size: 10px;
+    letter-spacing: -0.02em;
   }
 
   /* ---- Timeline (Flash-style frames grid merged into the layer rows) ---- */
 
   .tl-btn {
-    min-width: 30px;
+    min-width: 24px;
     height: var(--layers-control-size);
-    padding: 0 7px;
+    padding: 0 5px;
     border: none;
-    border-radius: 6px;
+    border-radius: 4px;
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     color: var(--flipcel-text-muted, #666);
     font: inherit;
@@ -119,7 +120,7 @@ export const timelinePanelStyles = css`
     flex-direction: column;
     width: var(--layers-side-width, 168px);
     flex: 0 0 auto;
-    padding: 6px 0;
+    padding: 4px 0;
   }
 
   /* Shared shaded inset group enclosing all layer frame tracks. */
@@ -127,8 +128,8 @@ export const timelinePanelStyles = css`
     flex: 1 1 auto;
     min-width: 0;
     box-sizing: border-box;
-    padding: 6px;
-    border-radius: var(--flipcel-content-radius, 6px);
+    padding: 4px;
+    border-radius: var(--flipcel-content-radius, 5px);
     background: var(
       --flipcel-panel-inset-bg,
       color-mix(
@@ -579,52 +580,56 @@ export const timelinePanelStyles = css`
 
   .timeline-strip {
     position: relative;
-    height: 22px;
+    height: 19px;
     flex: 1 1 auto;
     min-width: 0;
-    margin: 0 6px;
+    margin: 0 4px;
     overflow: visible;
     /* Clip left/right so a scrolled-away playhead can't paint over the
        layer buttons, but expand top/bottom so the flag can overhang. Also
        let the sides out by the flag's overhang past a frame cell (0 in big
        mode, where cell == flag; 2px in mini) so the flag at frame 0 / the
        last frame isn't cut. */
-    --playhead-flag-w: 20px;
+    --playhead-flag-w: 16px;
     --playhead-side-overhang: max(
       0px,
       calc((var(--playhead-flag-w) - var(--frame-cell-w, 15px)) / 2)
     );
-    clip-path: inset(-3px calc(-1 * var(--playhead-side-overhang)));
-    border-radius: 6px;
+    clip-path: inset(-2px calc(-1 * var(--playhead-side-overhang)));
+    border-radius: 5px;
     /* Dark track behind frame numbers / tags / scrubber. */
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     touch-action: none;
     cursor: pointer;
   }
 
-  /* Custom grey-block horizontal scrollbar in panel footer (sized/aligned like .timeline-strip). */
+  /* Custom slim horizontal scrollbar in panel footer (aligned like .timeline-strip). */
   .view-range-bar {
     position: relative;
     flex: 1 1 auto;
     min-width: 0;
-    height: 22px;
-    margin: 0 6px;
-    border-radius: 6px;
+    height: 10px;
+    margin: 0 4px;
+    border-radius: 999px;
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     touch-action: none;
     cursor: pointer;
-    overflow: visible;
+    overflow: hidden;
   }
 
   .view-range-thumb {
     position: absolute;
-    top: -2px;
-    bottom: -2px;
+    top: 0;
+    bottom: 0;
     left: 0;
     width: 100%;
-    min-width: 24px;
-    border-radius: 6px;
-    background: var(--block-border, var(--flipcel-panel-border, #8a8a8a));
+    min-width: 20px;
+    border-radius: 999px;
+    background: color-mix(
+      in srgb,
+      var(--block-border, var(--flipcel-panel-border, #8a8a8a)) 55%,
+      transparent
+    );
     box-sizing: border-box;
     cursor: grab;
     touch-action: none;
@@ -633,7 +638,11 @@ export const timelinePanelStyles = css`
 
   .view-range-thumb:hover,
   .view-range-thumb.dragging {
-    filter: brightness(1.08);
+    background: color-mix(
+      in srgb,
+      var(--block-border, var(--flipcel-panel-border, #8a8a8a)) 78%,
+      transparent
+    );
   }
 
   .view-range-thumb.dragging,

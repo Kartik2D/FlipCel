@@ -45,6 +45,7 @@ import {
   shortcutsStore,
 } from "../../input/shortcuts";
 import { FloatingPanel } from "../primitives/floating-panel";
+import type { FlipCelSlider } from "../primitives/slider";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
 import { dockManager } from "../dock/dock-manager";
 import { getHelp, helpIdForTool } from "../help/catalog";
@@ -58,8 +59,6 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
   @property({ type: Boolean, reflect: true }) override masonry = false;
   override scrollableMinBounds = true;
   @state() private pixelResDraft: number | null = null;
-  /** Which brush-size handle is being dragged, so it stays above the other. */
-  @state() private brushSizeDrag: "min" | "max" | null = null;
 
   private tool = new StoreController(this, toolStore);
   private pixelRes = new StoreController(this, pixelResScaleStore);
@@ -78,34 +77,28 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 280px;
-      --panel-min-width: 220px;
+      --panel-width: 228px;
+      --panel-min-width: 188px;
     }
 
     .tool-info {
-      margin: 0 0 10px;
-      padding: 8px 10px;
-      border-radius: var(--flipcel-content-radius, 6px);
-      background: color-mix(
-        in srgb,
-        var(--panel-accent, #4a6fb5) 16%,
-        transparent
-      );
+      margin: 0 0 2px;
+      padding: 0 2px;
       box-sizing: border-box;
     }
 
     .tool-info-body {
       margin: 0;
-      font-size: 12px;
+      font-size: 10.5px;
       font-weight: 500;
-      line-height: 1.45;
-      color: var(--flipcel-text-secondary, #333);
+      line-height: 1.3;
+      color: var(--flipcel-text-muted, #888);
     }
 
     .shape-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(min(36px, 100%), 1fr));
-      gap: 6px;
+      grid-template-columns: repeat(auto-fill, minmax(min(28px, 100%), 1fr));
+      gap: 4px;
       width: 100%;
       min-width: 0;
     }
@@ -116,7 +109,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       place-items: center;
       aspect-ratio: 1;
       margin: 0;
-      padding: 4px;
+      padding: 3px;
       border: none;
       border-radius: var(--flipcel-content-radius);
       background: var(--block-depth-color, #bcbcbc);
@@ -148,60 +141,13 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     }
 
     .shape-cell.add-cell {
-      font-size: 18px;
+      font-size: 15px;
       font-weight: 700;
       line-height: 1;
     }
 
     .glb-grid {
-      grid-template-columns: repeat(auto-fill, minmax(min(48px, 100%), 1fr));
-    }
-
-    /* Brush size: one track, min and max handles. Thumbs match the range inputs. */
-    .range-pair {
-      position: relative;
-      height: 28px;
-      touch-action: none;
-      cursor: pointer;
-    }
-
-    .range-pair-track {
-      position: absolute;
-      left: 11px;
-      right: 11px;
-      top: 50%;
-      height: 6px;
-      transform: translateY(-50%);
-      border-radius: 999px;
-      background: var(--panel-track-bg);
-    }
-
-    .range-pair-fill {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      border-radius: 999px;
-      background: var(--panel-accent);
-    }
-
-    .range-pair-thumb {
-      position: absolute;
-      top: 50%;
-      width: 22px;
-      height: 22px;
-      margin: 0;
-      padding: 0;
-      border: none;
-      border-radius: 50%;
-      background: var(--panel-accent);
-      transform: translate(-50%, -50%);
-      cursor: pointer;
-    }
-
-    .range-pair-thumb:hover,
-    .range-pair-thumb[active] {
-      background: var(--panel-accent-hover);
-      z-index: 2;
+      grid-template-columns: repeat(auto-fill, minmax(min(40px, 100%), 1fr));
     }
   `;
 
@@ -257,29 +203,27 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     // Apply on `change` (release), not `input`. Each write rebuilds canvases.
     const value = this.pixelResDraft ?? this.pixelRes.value;
     return html`
-      <label>
-        <span>Pixel resolution: ${value}x</span>
-        <input
-          type="range"
-          min=${PIXEL_RES_MIN}
-          max=${PIXEL_RES_MAX}
-          step="1"
-          .value=${String(value)}
-          @input=${(e: Event) => {
-            this.pixelResDraft = clampPixelResScale(
-              parseInt((e.target as HTMLInputElement).value, 10),
-            );
-          }}
-          @change=${(e: Event) => {
-            pixelResScaleStore.set(
-              clampPixelResScale(
-                parseInt((e.target as HTMLInputElement).value, 10),
-              ),
-            );
-            this.pixelResDraft = null;
-          }}
-        />
-      </label>
+      <flipcel-slider
+        label="Pixel resolution"
+        .min=${PIXEL_RES_MIN}
+        .max=${PIXEL_RES_MAX}
+        .step=${1}
+        .value=${value}
+        .displayValue=${`${value}x`}
+        @input=${(e: Event) => {
+          this.pixelResDraft = clampPixelResScale(
+            Math.round((e.currentTarget as FlipCelSlider).value),
+          );
+        }}
+        @change=${(e: Event) => {
+          pixelResScaleStore.set(
+            clampPixelResScale(
+              Math.round((e.currentTarget as FlipCelSlider).value),
+            ),
+          );
+          this.pixelResDraft = null;
+        }}
+      ></flipcel-slider>
     `;
   }
 
@@ -304,7 +248,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       return html`
         <label>
           <span>${label} ${hint}</span>
-          <div class="row">
+          <div class=${options.length <= 4 ? "segmented" : "row"}>
             ${options.map((opt) => {
               const selected = effectiveValue === opt;
               const modeAccent =
@@ -361,27 +305,26 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     }
 
     if (def.type === "range") {
-      const valueLabel =
-        def.maxLabel !== undefined && Number(currentValue) >= def.max
-          ? def.maxLabel
-          : currentValue;
+      const numVal = Number(currentValue ?? def.default);
+      const displayVal =
+        def.maxLabel !== undefined && numVal >= def.max
+          ? String(def.maxLabel)
+          : "";
       return html`
-        <label>
-          <span>${label}: ${valueLabel}</span>
-          <input
-            type="range"
-            min=${def.min}
-            max=${def.max}
-            step=${def.step}
-            .value=${String(currentValue)}
-            @input=${(e: Event) =>
-              this.updateSetting(
-                toolId,
-                key,
-                parseFloat((e.target as HTMLInputElement).value),
-              )}
-          />
-        </label>
+        <flipcel-slider
+          .label=${label}
+          .min=${def.min}
+          .max=${def.max}
+          .step=${def.step}
+          .value=${numVal}
+          .displayValue=${displayVal}
+          @input=${(e: Event) =>
+            this.updateSetting(
+              toolId,
+              key,
+              (e.currentTarget as FlipCelSlider).value,
+            )}
+        ></flipcel-slider>
       `;
     }
 
@@ -472,7 +415,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
         ? html`
             <label>
               <span>Drag mode</span>
-              <div class="row">
+              <div class="segmented">
                 ${dragModes.map(
                   (m) => html`
                     <blocky-button
@@ -490,26 +433,24 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
               </div>
             </label>
 
-            <label>
-              <span>FOV: ${fov}°</span>
-              <input
-                type="range"
-                min=${STAMP_3D_MIN_FOV}
-                max=${STAMP_3D_MAX_FOV}
-                step="1"
-                .value=${String(fov)}
-                @input=${(e: Event) => {
-                  const v = parseFloat((e.target as HTMLInputElement).value);
-                  stamp3dSessionStore.update((s) =>
-                    s.camera ? { ...s, camera: setStampCameraFov(s.camera, v) } : s,
-                  );
-                }}
-              />
-            </label>
+            <flipcel-slider
+              label="FOV"
+              .min=${STAMP_3D_MIN_FOV}
+              .max=${STAMP_3D_MAX_FOV}
+              .step=${1}
+              .value=${fov}
+              .displayValue=${`${fov}°`}
+              @input=${(e: Event) => {
+                const v = (e.currentTarget as FlipCelSlider).value;
+                stamp3dSessionStore.update((s) =>
+                  s.camera ? { ...s, camera: setStampCameraFov(s.camera, v) } : s,
+                );
+              }}
+            ></flipcel-slider>
 
             <label>
               <span>Color</span>
-              <div class="row">
+              <div class="segmented">
                 <blocky-button
                   flat
                   ?active=${session.colorMode === "materials"}
@@ -574,24 +515,21 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
                   </label>
                   ${session.animationIndex >= 0 && session.animFrameCount > 1
                     ? html`
-                        <label>
-                          <span>Frame: ${session.animFrame + 1}/${session.animFrameCount}</span>
-                          <input
-                            type="range"
-                            min="0"
-                            max=${session.animFrameCount - 1}
-                            step="1"
-                            .value=${String(session.animFrame)}
-                            @input=${(e: Event) =>
-                              stamp3dSessionStore.update((s) => ({
-                                ...s,
-                                animFrame: parseInt(
-                                  (e.target as HTMLInputElement).value,
-                                  10,
-                                ),
-                              }))}
-                          />
-                        </label>
+                        <flipcel-slider
+                          label="Frame"
+                          .min=${0}
+                          .max=${session.animFrameCount - 1}
+                          .step=${1}
+                          .value=${session.animFrame}
+                          .displayValue=${`${session.animFrame + 1}/${session.animFrameCount}`}
+                          @input=${(e: Event) =>
+                            stamp3dSessionStore.update((s) => ({
+                              ...s,
+                              animFrame: Math.round(
+                                (e.currentTarget as FlipCelSlider).value,
+                              ),
+                            }))}
+                        ></flipcel-slider>
                       `
                     : nothing}
                 `
@@ -762,18 +700,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     }
   }
 
-  private formatRangeValue(n: number, step: number): string {
-    const digits = step < 1 ? 1 : 0;
-    return String(Number(n.toFixed(digits)));
-  }
-
-  private snapRange(value: number, min: number, max: number, step: number): number {
-    const steps = Math.round((value - min) / step);
-    const snapped = Number((min + steps * step).toFixed(step < 1 ? 1 : 0));
-    return Math.min(max, Math.max(min, snapped));
-  }
-
-  /** Brush pressure range: sizeMin and sizeMax share one track. */
+  /** Brush pressure range: sizeMin and sizeMax share one scrubbed bar. */
   private renderBrushSizeRange(
     toolId: ToolId,
     minDef: RangeSetting,
@@ -782,135 +709,24 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
   ): TemplateResult {
     const lo = Number(toolSettings.sizeMin ?? minDef.default);
     const hi = Number(toolSettings.sizeMax ?? maxDef.default);
-    const span = minDef.max - minDef.min || 1;
-    const loT = (lo - minDef.min) / span;
-    const hiT = (hi - minDef.min) / span;
-    const thumb = (end: "min" | "max", t: number, value: number) => html`
-      <button
-        type="button"
-        class="range-pair-thumb"
-        style="left: calc(11px + ${t} * (100% - 22px))"
-        role="slider"
-        aria-label=${end === "min" ? "Minimum size" : "Maximum size"}
-        aria-valuemin=${end === "min" ? minDef.min : lo}
-        aria-valuemax=${end === "min" ? hi : maxDef.max}
-        aria-valuenow=${value}
-        ?active=${this.brushSizeDrag === end}
-        @keydown=${(e: KeyboardEvent) =>
-          this.nudgeBrushSize(e, toolId, end, minDef, lo, hi)}
-      ></button>
-    `;
     return html`
-      <label>
-        <span>Size: ${this.formatRangeValue(lo, minDef.step)}–${this.formatRangeValue(hi, maxDef.step)}</span>
-        <div
-          class="range-pair"
-          data-interactive
-          @pointerdown=${(e: PointerEvent) =>
-            this.onBrushSizeDown(e, toolId, minDef, lo, hi)}
-        >
-          <div class="range-pair-track">
-            <div
-              class="range-pair-fill"
-              style="left:${loT * 100}%;width:${Math.max(0, hiT - loT) * 100}%"
-            ></div>
-          </div>
-          ${thumb("min", loT, lo)}
-          ${thumb("max", hiT, hi)}
-        </div>
-      </label>
+      <flipcel-slider
+        range
+        label="Size"
+        .min=${minDef.min}
+        .max=${maxDef.max}
+        .step=${minDef.step}
+        .valueMin=${lo}
+        .valueMax=${hi}
+        @input=${(e: Event) => {
+          const s = e.currentTarget as FlipCelSlider;
+          this.updateSettings(toolId, {
+            sizeMin: s.valueMin,
+            sizeMax: s.valueMax,
+          });
+        }}
+      ></flipcel-slider>
     `;
-  }
-
-  private nudgeBrushSize(
-    e: KeyboardEvent,
-    toolId: ToolId,
-    end: "min" | "max",
-    def: RangeSetting,
-    lo: number,
-    hi: number,
-  ) {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const dir = e.key === "ArrowRight" ? 1 : -1;
-    const delta = def.step * (e.shiftKey ? 10 : 1) * dir;
-    const next = this.snapRange((end === "min" ? lo : hi) + delta, def.min, def.max, def.step);
-    if (end === "min") {
-      this.updateSettings(toolId, { sizeMin: Math.min(next, hi) });
-    } else {
-      this.updateSettings(toolId, { sizeMax: Math.max(next, lo) });
-    }
-  }
-
-  private onBrushSizeDown(
-    e: PointerEvent,
-    toolId: ToolId,
-    def: RangeSetting,
-    lo: number,
-    hi: number,
-  ) {
-    if (e.button !== 0) return;
-    const el = e.currentTarget as HTMLElement;
-    const end = this.pickBrushSizeEnd(e, el, def, lo, hi);
-    el.setPointerCapture(e.pointerId);
-    this.brushSizeDrag = end;
-    const move = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
-      this.applyBrushSize(ev, el, toolId, def, end);
-    };
-    const up = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-      this.brushSizeDrag = null;
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-    this.applyBrushSize(e, el, toolId, def, end);
-  }
-
-  private pickBrushSizeEnd(
-    e: PointerEvent,
-    el: HTMLElement,
-    def: RangeSetting,
-    lo: number,
-    hi: number,
-  ): "min" | "max" {
-    const value = this.brushSizeValue(e, el, def);
-    const dMin = Math.abs(value - lo);
-    const dMax = Math.abs(value - hi);
-    if (Math.abs(dMin - dMax) <= def.step) {
-      const mid = (lo + hi) / 2;
-      return value < mid ? "min" : "max";
-    }
-    return dMin <= dMax ? "min" : "max";
-  }
-
-  private brushSizeValue(e: PointerEvent, el: HTMLElement, def: RangeSetting): number {
-    const rect = el.getBoundingClientRect();
-    const track = Math.max(1, rect.width - 22);
-    const t = Math.max(0, Math.min(1, (e.clientX - rect.left - 11) / track));
-    return def.min + t * (def.max - def.min);
-  }
-
-  private applyBrushSize(
-    e: PointerEvent,
-    el: HTMLElement,
-    toolId: ToolId,
-    def: RangeSetting,
-    end: "min" | "max",
-  ) {
-    const settings = this.settings.value[toolId] as { sizeMin?: unknown; sizeMax?: unknown };
-    const lo = Number(settings.sizeMin ?? def.min);
-    const hi = Number(settings.sizeMax ?? def.max);
-    const value = this.snapRange(this.brushSizeValue(e, el, def), def.min, def.max, def.step);
-    if (end === "min") {
-      this.updateSettings(toolId, { sizeMin: Math.min(value, hi) });
-    } else {
-      this.updateSettings(toolId, { sizeMax: Math.max(value, lo) });
-    }
   }
 
   private renderToolSettings(): TemplateResult {
@@ -1042,7 +858,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
               </div>
             `
           : ""}
-        <flipcel-panel-section title="Settings" data-interactive>
+        <flipcel-panel-section data-interactive>
           ${this.renderToolSettings()}
         </flipcel-panel-section>
       `,

@@ -329,6 +329,7 @@ export class VectorLayer {
   map: VectorMap;
   private facesCache: Face[] | null = null;
   private facesDigest: bigint | null = null;
+  private cachedDigest: bigint | null = null;
 
   constructor(map: VectorMap = new VectorMap()) {
     this.map = map;
@@ -341,6 +342,7 @@ export class VectorLayer {
   free(): void {
     this.map.free();
     this.facesCache = null;
+    this.cachedDigest = null;
   }
 
   clone(): VectorLayer {
@@ -357,7 +359,10 @@ export class VectorLayer {
   }
 
   digest(): bigint {
-    return this.map.digest();
+    if (this.cachedDigest === null) {
+      this.cachedDigest = this.map.digest();
+    }
+    return this.cachedDigest;
   }
 
   toBytes(): Uint8Array {
@@ -373,6 +378,7 @@ export class VectorLayer {
 
   invalidate(): void {
     this.facesCache = null;
+    this.cachedDigest = null;
   }
 
   paint(rings: readonly Ring[], fill: number, mode: PaintMode = PaintMode.Over, target = 0): void {
@@ -521,6 +527,29 @@ export class VectorLayer {
     return ok;
   }
 
+  /** Batched `replaceChain`: one DCEL rebuild for all chains. Returns per-chain acceptance flags. */
+  replaceChains(items: ReadonlyArray<{ chain: readonly Px[]; segs: readonly Seg[] }>): boolean[] {
+    if (items.length === 0) return [];
+    let totalLen = 1;
+    for (const it of items) totalLen += 1 + it.chain.length * 2;
+    const chainsBuf = new Int32Array(totalLen);
+    let o = 0;
+    chainsBuf[o++] = items.length;
+    const rings: Ring[] = [];
+    for (const it of items) {
+      chainsBuf[o++] = it.chain.length;
+      for (const p of it.chain) {
+        chainsBuf[o++] = tw(p.x);
+        chainsBuf[o++] = tw(p.y);
+      }
+      rings.push({ start: it.chain[0] ?? { x: 0, y: 0 }, segs: [...it.segs] });
+    }
+    const res = this.map.replaceChains(chainsBuf, packRings(rings));
+    const accepted = Array.from(res, (v) => v !== 0);
+    if (accepted.some(Boolean)) this.invalidate();
+    return accepted;
+  }
+
   removeEdge(edge: KernelEdge): boolean {
     const ok = this.map.removeEdge(
       tw(edge.a.x),
@@ -595,16 +624,13 @@ export class VectorLayer {
 
 const silhouetteCache = new WeakMap<VectorLayer, { digest: bigint; rings: Ring[] }>();
 
-/** Painted area as closed rings: overlapping faces merged, shared edges gone. */
+/** Painted area as closed rings: exact O(E) boundary walk directly in the DCEL. */
 export function silhouetteRings(art: VectorLayer): Ring[] {
   const digest = art.digest();
   const hit = silhouetteCache.get(art);
   if (hit && hit.digest === digest) return hit.rings;
-  let rings: Ring[] = [];
-  for (const region of art.regions()) {
-    if (region.fill === EMPTY_FILL || region.rings.length === 0) continue;
-    rings = rings.length === 0 ? region.rings : regionOpRings(rings, region.rings, BoolOp.Union);
-  }
+  const raw = art.map.silhouette();
+  const rings = raw.length === 0 ? [] : unpackRingSet(raw, 0).rings;
   silhouetteCache.set(art, { digest, rings });
   return rings;
 }

@@ -107,6 +107,10 @@ interface LayerGeometry {
   pickedMask: boolean[];
   /** Filled faces of this map. */
   regions: Region[];
+  /** Lazily cached flattened ring points per region (parallel to `regions`). */
+  regionPoints: Px[][] | null;
+  /** Lazily cached vertex keys per region (parallel to `regions`). */
+  regionKeys: string[][] | null;
 }
 
 /** A vertex drag in flight: the kernel is untouched until release. */
@@ -161,6 +165,8 @@ export class DirectSelectController {
     picks: Px[];
     bytes: Uint8Array;
   } | null = null;
+  private pathEditRafId: number | null = null;
+  private pathEditPendingAmount: number | null = null;
 
   /** Paint caches (see `geometry()` / `outlinePath()`). */
   private geoCache: LayerGeometry | null = null;
@@ -324,8 +330,26 @@ export class DirectSelectController {
       return;
     }
     if (!add) this.shown.clear();
-    for (const region of regions) {
-      for (const ring of region.rings) for (const p of ringPoints(ring)) this.shown.add(key(p));
+    const g = this.geoCache;
+    if (g && g.regions.length > 0) {
+      if (!g.regionKeys) {
+        const ptsByRegion = this.ensureRegionPoints(g);
+        g.regionKeys = ptsByRegion.map((pts) => pts.map(key));
+      }
+      const indexByRegion = new Map<Region, number>();
+      for (let i = 0; i < g.regions.length; i++) indexByRegion.set(g.regions[i]!, i);
+      for (const region of regions) {
+        const idx = indexByRegion.get(region);
+        if (idx !== undefined) {
+          for (const k of g.regionKeys[idx]!) this.shown.add(k);
+        } else {
+          for (const ring of region.rings) for (const p of ringPoints(ring)) this.shown.add(key(p));
+        }
+      }
+    } else {
+      for (const region of regions) {
+        for (const ring of region.rings) for (const p of ringPoints(ring)) this.shown.add(key(p));
+      }
     }
     this.shownVersion++;
   }
@@ -345,11 +369,19 @@ export class DirectSelectController {
     return best;
   }
 
+  private ensureRegionPoints(g: LayerGeometry): Px[][] {
+    if (!g.regionPoints) {
+      g.regionPoints = g.regions.map((r) => r.rings.flatMap(ringPoints));
+    }
+    return g.regionPoints;
+  }
+
   private regionsTouching(art: VectorLayer, hit: (pts: Px[]) => boolean): Region[] {
+    const g = this.geometry(art);
+    const ptsByRegion = this.ensureRegionPoints(g);
     const out: Region[] = [];
-    for (const region of this.geometry(art).regions) {
-      const pts = region.rings.flatMap(ringPoints);
-      if (hit(pts)) out.push(region);
+    for (let i = 0; i < g.regions.length; i++) {
+      if (hit(ptsByRegion[i]!)) out.push(g.regions[i]!);
     }
     return out;
   }
@@ -803,6 +835,18 @@ export class DirectSelectController {
   }
 
   updatePathEditDrag(amount: number): void {
+    if (!this.pathEditDragSession) return;
+    this.pathEditPendingAmount = amount;
+    if (this.pathEditRafId !== null) return;
+    this.pathEditRafId = requestAnimationFrame(() => {
+      this.pathEditRafId = null;
+      const pending = this.pathEditPendingAmount;
+      this.pathEditPendingAmount = null;
+      if (pending !== null) this.applyPathEditDrag(pending);
+    });
+  }
+
+  private applyPathEditDrag(amount: number): void {
     const session = this.pathEditDragSession;
     const art = this.art();
     if (!session || !art) return;
@@ -818,6 +862,15 @@ export class DirectSelectController {
   }
 
   endPathEditDrag(): void {
+    if (this.pathEditRafId !== null) {
+      cancelAnimationFrame(this.pathEditRafId);
+      this.pathEditRafId = null;
+    }
+    if (this.pathEditPendingAmount !== null) {
+      const pending = this.pathEditPendingAmount;
+      this.pathEditPendingAmount = null;
+      this.applyPathEditDrag(pending);
+    }
     if (!this.pathEditDragSession) return;
     this.pathEditDragSession = null;
     this.onLiveEditStart?.();
@@ -940,6 +993,8 @@ export class DirectSelectController {
         keys: vertices.map(key),
         pickedMask: [],
         regions: art.regions(),
+        regionPoints: null,
+        regionKeys: null,
       };
       this.geoCache = g;
     }

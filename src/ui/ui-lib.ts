@@ -5,6 +5,7 @@
 export {
   Block,
   BlockyButton,
+  FlipCelSlider,
   FlipCelScrollbar,
   FlipCelMasonry,
   FlipCelPanelSection,

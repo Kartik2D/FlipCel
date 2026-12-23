@@ -6,6 +6,7 @@ import {
   StoreController,
 } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
+import type { FlipCelSlider } from "../primitives/slider";
 import { raisePanelZIndex } from "../primitives/panel-anchor";
 import { phosphorIcon } from "../icons/phosphor";
 import { BUILTIN_SHADERS, getBuiltinShader } from "../../render/fx/builtins";
@@ -124,36 +125,42 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 320px;
-      --panel-min-width: 260px;
+      --panel-width: 264px;
+      --panel-min-width: 224px;
     }
 
     .fx-root {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 5px;
     }
 
     .add-row {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
     }
 
     .add-select {
       flex: 1 1 auto;
       min-width: 0;
-      padding: 5px 6px;
-      border: 1px solid var(--flipcel-panel-border, #8a8a8a);
-      border-radius: var(--flipcel-radius, 4px);
-      background: var(--flipcel-panel-inset-bg, #2a2a2a);
+      height: 24px;
+      padding: 3px 1.5rem 3px 7px;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 5px);
+      background-color: var(--block-depth-color, var(--flipcel-panel-depth, #070707));
       color: var(--flipcel-text-primary, #f0f0f0);
       font: inherit;
     }
 
+    .add-row blocky-button {
+      --flipcel-flat-button-padding: 4px 10px;
+      flex: 0 0 auto;
+    }
+
     .empty {
       margin: 0;
-      padding: 6px 2px;
+      padding: 4px 2px;
       color: var(--flipcel-text-muted, #999);
       font-style: italic;
     }
@@ -161,15 +168,15 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     .fx-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 5px;
     }
 
     .fx-card {
       display: flex;
       flex-direction: column;
-      gap: 6px;
-      padding: 8px;
-      border-radius: var(--flipcel-content-radius, 6px);
+      gap: 4px;
+      padding: 5px;
+      border-radius: var(--flipcel-content-radius, 5px);
       background: var(--flipcel-panel-inset-bg, #2a2a2a);
     }
 
@@ -180,13 +187,14 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     .fx-header {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 2px;
+      min-height: 20px;
     }
 
     .fx-title {
       flex: 1 1 auto;
       min-width: 0;
-      font-weight: 700;
+      font-weight: 600;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -197,21 +205,21 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       flex: 1 1 auto;
       min-width: 0;
       padding: 2px 5px;
-      border: 1px solid var(--flipcel-panel-border, #8a8a8a);
+      border: none;
       border-radius: 4px;
-      background: var(--flipcel-panel-surface, #383838);
+      background: var(--block-depth-color, var(--flipcel-panel-depth, #070707));
       color: var(--flipcel-text-primary, #f0f0f0);
       font: inherit;
-      font-weight: 700;
+      font-weight: 600;
     }
 
     .icon-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 22px;
-      height: 22px;
-      padding: 0 4px;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 3px;
       border: none;
       border-radius: 4px;
       background: transparent;
@@ -245,27 +253,21 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     .params {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
 
     .param-row {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
     }
 
     .param-label {
-      flex: 0 0 78px;
+      flex: 0 0 68px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       color: var(--flipcel-text-secondary, #c8c8c8);
-    }
-
-    .param-range {
-      flex: 1 1 auto;
-      min-width: 0;
-      accent-color: var(--panel-accent, #5a74d8);
     }
 
     .param-val {
@@ -285,20 +287,21 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       flex: 1 1 0;
       min-width: 0;
       width: 0;
-      padding: 2px 4px;
-      border: 1px solid var(--flipcel-panel-border, #8a8a8a);
-      border-radius: 4px;
-      background: var(--flipcel-panel-surface, #383838);
+      height: 22px;
+      padding: 2px 5px;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 5px);
+      background: var(--block-depth-color, var(--flipcel-panel-depth, #070707));
       color: var(--flipcel-text-primary, #f0f0f0);
       font: inherit;
       font-variant-numeric: tabular-nums;
     }
 
     .color-input {
-      width: 34px;
+      width: 30px;
       height: 20px;
       padding: 0;
-      border: 1px solid var(--flipcel-panel-border, #8a8a8a);
+      border: none;
       border-radius: 4px;
       background: transparent;
       cursor: pointer;
@@ -412,26 +415,23 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       const num = typeof value === "number" ? value : (spec.default as number);
       const decimals = spec.step < 0.01 ? 3 : spec.step < 0.1 ? 2 : spec.step < 1 ? 1 : 0;
       return html`
-        <div class="param-row">
-          <span class="param-label" title=${spec.name}>${spec.label}</span>
-          <input
-            class="param-range"
-            type="range"
-            .min=${String(spec.min)}
-            .max=${String(spec.max)}
-            .step=${String(spec.step)}
-            .value=${String(num)}
-            @input=${(e: Event) => {
-              const v = Number((e.target as HTMLInputElement).value);
-              this.host?.setLayerFxParam(layerId, entry.id, spec.name, v, false);
-            }}
-            @change=${(e: Event) => {
-              const v = Number((e.target as HTMLInputElement).value);
-              this.host?.setLayerFxParam(layerId, entry.id, spec.name, v, true);
-            }}
-          />
-          <span class="param-val">${num.toFixed(decimals)}</span>
-        </div>
+        <flipcel-slider
+          .label=${spec.label}
+          title=${spec.name}
+          .min=${spec.min}
+          .max=${spec.max}
+          .step=${spec.step}
+          .value=${num}
+          .displayValue=${num.toFixed(decimals)}
+          @input=${(e: Event) => {
+            const v = (e.currentTarget as FlipCelSlider).value;
+            this.host?.setLayerFxParam(layerId, entry.id, spec.name, v, false);
+          }}
+          @change=${(e: Event) => {
+            const v = (e.currentTarget as FlipCelSlider).value;
+            this.host?.setLayerFxParam(layerId, entry.id, spec.name, v, true);
+          }}
+        ></flipcel-slider>
       `;
     }
 
@@ -505,8 +505,8 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
 
     const checked = Boolean(value);
     return html`
-      <div class="param-row">
-        <span class="param-label" title=${spec.name}>${spec.label}</span>
+      <div class="toggle">
+        <span title=${spec.name}>${spec.label}</span>
         <input
           type="checkbox"
           .checked=${checked}

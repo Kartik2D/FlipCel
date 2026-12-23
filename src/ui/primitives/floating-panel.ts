@@ -44,8 +44,8 @@ export class FloatingPanel extends Block {
       bottom: var(--panel-bottom, auto);
       left: var(--panel-left, auto);
       /* Stable default width so content changes (toggles, tool schema) do not reflow the shell */
-      width: var(--panel-width, 280px);
-      min-width: var(--panel-min-width, 200px);
+      width: var(--panel-width, 236px);
+      min-width: var(--panel-min-width, 184px);
       max-width: calc(100vw - 16px);
       max-height: calc(100vh - 16px);
       box-sizing: border-box;
@@ -146,10 +146,24 @@ export class FloatingPanel extends Block {
       max-height: var(--scrollbar-gutter);
       box-sizing: border-box;
       margin: 0;
-      padding: 0 6px;
+      padding: 0 5px;
       background: var(--block-face-bg);
       border-radius: 0 0 calc(var(--block-radius) - var(--block-border-width, 0px))
         calc(var(--block-radius) - var(--block-border-width, 0px));
+    }
+
+    /* Collapse empty footer when no horizontal overflow and no custom footer content. */
+    .panel-footer:not(:has(.panel-footer-content)):not(:has(.face-hscrollbar:not([data-hidden]))) {
+      height: 3px;
+      min-height: 3px;
+      max-height: 3px;
+      padding: 0;
+    }
+
+    :host([docked]) .panel-footer:not(:has(.panel-footer-content)):not(:has(.face-hscrollbar:not([data-hidden]))) {
+      height: 0;
+      min-height: 0;
+      max-height: 0;
     }
 
     .panel-footer-content {
@@ -175,11 +189,11 @@ export class FloatingPanel extends Block {
       margin: 0;
     }
 
-    /* Resize hits fill the thin footer corners (still wide enough to grab). */
+    /* Resize hits extend upward so collapsed 3px footers stay easy to grab. */
     .panel-footer > .resize-left,
     .panel-footer > .resize-right {
-      height: 100%;
-      width: max(28px, 22%);
+      height: var(--block-resize-hit, 18px);
+      width: max(24px, 22%);
     }
 
     /* Form stack: use inside .face for sliders, fields, toggles.
@@ -248,8 +262,8 @@ export class FloatingPanel extends Block {
     /* Title bar row: title (left), drag pill (center), close (right).
        Sized from the close control, not the title — untitled panels match. */
     .panel-header {
-      --panel-header-control-size: 24px;
-      --panel-header-control-gap: var(--flipcel-space-1, 4px);
+      --panel-header-control-size: 16px;
+      --panel-header-control-gap: var(--flipcel-space-1, 3px);
       position: relative;
       z-index: 20;
       display: grid;
@@ -258,16 +272,16 @@ export class FloatingPanel extends Block {
           1fr
         );
       align-items: center;
-      column-gap: var(--flipcel-space-2, 8px);
+      column-gap: var(--flipcel-space-2, 5px);
       width: 100%;
       min-width: 0;
       flex-shrink: 0;
       box-sizing: border-box;
       margin: 0;
       min-height: calc(
-        var(--panel-header-control-size) + (2 * var(--flipcel-block-face-padding, 8px))
+        var(--panel-header-control-size) + (2 * var(--flipcel-block-face-padding, 5px))
       );
-      padding: var(--flipcel-block-face-padding, 8px);
+      padding: 4px var(--flipcel-block-face-padding, 5px) 2px;
       background: var(--block-face-bg);
       border-radius: calc(var(--block-radius) - var(--block-border-width, 2px))
         calc(var(--block-radius) - var(--block-border-width, 2px)) 0 0;
@@ -319,12 +333,13 @@ export class FloatingPanel extends Block {
       cursor: grabbing;
     }
 
-    /* Horizontal grab pill — flat, no shadow */
+    /* Horizontal grab pill — flat, hairline */
     .panel-drag-pill {
-      width: 2.5rem;
-      height: 7px;
+      width: 24px;
+      height: 3px;
       border-radius: 999px;
       background: var(--block-border, #555555);
+      opacity: 0.7;
       box-shadow: none;
       flex-shrink: 0;
       cursor: inherit;
@@ -332,8 +347,8 @@ export class FloatingPanel extends Block {
     }
 
     .panel-header-close {
-      width: var(--panel-header-control-size, 18px);
-      height: var(--panel-header-control-size, 18px);
+      width: var(--panel-header-control-size, 16px);
+      height: var(--panel-header-control-size, 16px);
       box-sizing: border-box;
       border: none;
       border-radius: 50%;
@@ -351,8 +366,8 @@ export class FloatingPanel extends Block {
 
     .panel-header-close::after {
       content: "";
-      width: 8px;
-      height: 8px;
+      width: 5px;
+      height: 5px;
       border-radius: 50%;
       background: currentColor;
     }
@@ -384,22 +399,23 @@ export class FloatingPanel extends Block {
     .panel-form select {
       width: 100%;
       min-width: 0;
+      height: 24px;
       box-sizing: border-box;
       font: inherit;
-      padding: 5px 1.75rem 5px 8px;
+      padding: 3px 1.5rem 3px 7px;
       margin: 0;
       border: none;
       border-radius: var(--flipcel-content-radius);
       background-color: var(--block-depth-color, #bcbcbc);
-      color: var(--block-border, #555555);
+      color: var(--flipcel-text-primary, var(--block-border, #555555));
       cursor: pointer;
       appearance: none;
       -webkit-appearance: none;
       box-shadow: none;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 256 256'%3E%3Cpath fill='%23555555' d='M215.39 92.94a8 8 0 0 0-11.32 0L128 164 51.93 92.94a8 8 0 0 0-11.32 11.32l80 80a8 8 0 0 0 11.32 0l80-80a8 8 0 0 0 0-11.32Z'/%3E%3C/svg%3E");
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 256 256'%3E%3Cpath fill='%23888888' d='M215.39 92.94a8 8 0 0 0-11.32 0L128 164 51.93 92.94a8 8 0 0 0-11.32 11.32l80 80a8 8 0 0 0 11.32 0l80-80a8 8 0 0 0 0-11.32Z'/%3E%3C/svg%3E");
       background-repeat: no-repeat;
-      background-position: right 8px center;
-      background-size: 10px;
+      background-position: right 7px center;
+      background-size: 9px;
     }
 
     .panel-form select:hover {
@@ -417,7 +433,7 @@ export class FloatingPanel extends Block {
     .panel-form input[type="range"] {
       width: 100%;
       min-width: 0;
-      height: 1.75rem;
+      height: 20px;
       margin: 0;
       -webkit-appearance: none;
       appearance: none;
@@ -438,15 +454,15 @@ export class FloatingPanel extends Block {
     .panel-form input[type="range"]::-webkit-slider-runnable-track {
       height: 6px;
       border-radius: 999px;
-      background: var(--panel-track-bg);
+      background: var(--block-depth-color, var(--panel-track-bg));
     }
 
     .panel-form input[type="range"]::-webkit-slider-thumb {
       -webkit-appearance: none;
-      width: 22px;
-      height: 22px;
-      margin-top: -8px;
-      border-radius: 50%;
+      width: 10px;
+      height: 16px;
+      margin-top: -5px;
+      border-radius: 4px;
       background: var(--panel-accent);
       border: none;
       box-shadow: none;
@@ -459,13 +475,13 @@ export class FloatingPanel extends Block {
     .panel-form input[type="range"]::-moz-range-track {
       height: 6px;
       border-radius: 999px;
-      background: var(--panel-track-bg);
+      background: var(--block-depth-color, var(--panel-track-bg));
     }
 
     .panel-form input[type="range"]::-moz-range-thumb {
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
+      width: 10px;
+      height: 16px;
+      border-radius: 4px;
       background: var(--panel-accent);
       border: none;
       box-shadow: none;
@@ -479,9 +495,9 @@ export class FloatingPanel extends Block {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: var(--flipcel-space-2, 8px);
+      gap: var(--flipcel-space-2, 5px);
       margin: 0;
-      min-height: 24px;
+      min-height: 20px;
     }
 
     .toggle span {
@@ -494,44 +510,43 @@ export class FloatingPanel extends Block {
       appearance: none;
       -webkit-appearance: none;
       position: relative;
-      width: 40px;
-      height: 24px;
+      width: 32px;
+      height: 18px;
       margin: 0;
       flex: 0 0 auto;
       box-sizing: border-box;
       /* Don't clip: WebKit often drops input::after thumbs when overflow is hidden. */
       overflow: visible;
-      border-radius: 999px;
-      border: 1.5px solid var(--flipcel-toggle-border, #999999);
-      background: var(--flipcel-toggle-track, #d4d4d4);
+      border-radius: var(--flipcel-content-radius, 5px);
+      border: none;
+      background: var(--block-depth-color, var(--flipcel-toggle-track, #d4d4d4));
       cursor: pointer;
-      transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+      transition: background-color 120ms ease, box-shadow 120ms ease;
     }
 
     .toggle input[type="checkbox"]::after {
       content: "";
       display: block;
       position: absolute;
-      top: 50%;
+      top: 2px;
       left: 2px;
-      width: 16px;
-      height: 16px;
-      border-radius: 50%;
+      width: 14px;
+      height: 14px;
+      border-radius: max(2.5px, calc(var(--flipcel-content-radius, 5px) - 2px));
       background: var(--flipcel-toggle-thumb, #ffffff);
-      box-shadow: var(--flipcel-shadow-soft, 0 2px 4px rgba(0, 0, 0, 0.12));
-      transform: translateY(-50%);
+      box-shadow: none;
+      transform: translateX(0);
       transition: transform 120ms ease, background-color 120ms ease;
       pointer-events: none;
     }
 
     .toggle input[type="checkbox"]:checked {
       background: var(--panel-accent, #4a6fb5);
-      border-color: var(--panel-accent, #4a6fb5);
     }
 
     .toggle input[type="checkbox"]:checked::after {
-      transform: translate(14px, -50%);
-      background: #ffffff;
+      transform: translateX(14px);
+      background: var(--flipcel-accent-contrast, #ffffff);
     }
 
     .toggle input[type="checkbox"]:focus {

@@ -306,74 +306,124 @@ impl Map {
     /// the last. The fills on either side carry over to the new edges.
     /// Nothing changes unless every consecutive pair is an existing edge.
     pub fn replace_chain(&mut self, chain: &[P], segs: &[Seg]) -> bool {
-        if chain.len() < 2 || segs.is_empty() {
-            return false;
+        self.replace_chains(&[(chain, segs)])[0]
+    }
+
+    /// Batched `replace_chain`: validates and replaces multiple disjoint chains
+    /// with a single `assemble()` rebuild. Returns per-chain acceptance flags.
+    pub fn replace_chains(&mut self, replacements: &[(&[P], &[Seg])]) -> Vec<bool> {
+        let mut accepted = vec![false; replacements.len()];
+        if replacements.is_empty() {
+            return accepted;
         }
-        let first = chain[0];
-        let last = chain[chain.len() - 1];
         let pieces = self.to_pieces();
         let mut removed = vec![false; pieces.len()];
-        let mut under: Option<(u32, u32)> = None;
-        let mut stroke: Option<u32> = None;
-        for pair in chain.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if a == b {
-                return false;
+        let mut degrees: std::collections::HashMap<P, usize> =
+            std::collections::HashMap::with_capacity(self.verts.len());
+        for p in &pieces {
+            *degrees.entry(p.a).or_insert(0) += 1;
+            *degrees.entry(p.b).or_insert(0) += 1;
+        }
+        // Edge lookup `(min(a,b), max(a,b)) -> piece indices` for O(1) lookup.
+        let mut edge_map: std::collections::HashMap<(P, P), Vec<usize>> =
+            std::collections::HashMap::with_capacity(pieces.len());
+        for (i, p) in pieces.iter().enumerate() {
+            let key = if p.a <= p.b { (p.a, p.b) } else { (p.b, p.a) };
+            edge_map.entry(key).or_default().push(i);
+        }
+
+        let mut all_fresh = Vec::new();
+        let mut any_accepted = false;
+
+        for (ri, &(chain, segs)) in replacements.iter().enumerate() {
+            if chain.len() < 2 || segs.is_empty() {
+                continue;
             }
-            let Some(index) = pieces.iter().enumerate().position(|(i, p)| {
-                !removed[i] && ((p.a == a && p.b == b) || (p.a == b && p.b == a))
-            }) else {
-                return false;
+            let first = chain[0];
+            let last = chain[chain.len() - 1];
+            let interior = if first == last {
+                &chain[..chain.len() - 1]
+            } else {
+                &chain[1..chain.len() - 1]
             };
-            let piece = pieces[index];
-            let oriented = piece
-                .under
-                .map(|(l, r)| if piece.a == a { (l, r) } else { (r, l) });
-            match (under, oriented) {
-                (None, o) => under = o,
-                (Some(u), Some(o)) if u != o => return false,
-                _ => {}
+            if interior.iter().any(|v| degrees.get(v).copied().unwrap_or(0) != 2) {
+                continue;
             }
-            stroke = stroke.or(piece.stroke);
-            removed[index] = true;
-        }
-        // Interior vertices must not touch anything else, or the chain would tear.
-        let interior = if first == last {
-            &chain[..chain.len() - 1]
-        } else {
-            &chain[1..chain.len() - 1]
-        };
-        for &v in interior {
-            let degree = pieces.iter().filter(|p| p.a == v || p.b == v).count();
-            if degree != 2 {
-                return false;
+
+            let mut chain_indices: Vec<usize> = Vec::with_capacity(chain.len() - 1);
+            let mut under: Option<(u32, u32)> = None;
+            let mut stroke: Option<u32> = None;
+            let mut ok = true;
+
+            for pair in chain.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if a == b {
+                    ok = false;
+                    break;
+                }
+                let key = if a <= b { (a, b) } else { (b, a) };
+                let Some(found) = edge_map.get(&key).and_then(|list| {
+                    list.iter()
+                        .copied()
+                        .find(|&idx| !removed[idx] && !chain_indices.contains(&idx))
+                }) else {
+                    ok = false;
+                    break;
+                };
+                let piece = pieces[found];
+                let oriented = piece
+                    .under
+                    .map(|(l, r)| if piece.a == a { (l, r) } else { (r, l) });
+                match (under, oriented) {
+                    (None, o) => under = o,
+                    (Some(u), Some(o)) if u != o => {
+                        ok = false;
+                        break;
+                    }
+                    _ => {}
+                }
+                stroke = stroke.or(piece.stroke);
+                chain_indices.push(found);
             }
-        }
-        let mut fresh = Vec::new();
-        let end = walk_segs(first, segs, |a, b, ctrl| {
-            fresh.push(Piece {
-                a,
-                b,
-                ctrl,
-                under,
-                top: None,
-                wind: [0, 0],
-                stroke,
-                fresh: true,
+            if !ok {
+                continue;
+            }
+
+            let mut fresh = Vec::new();
+            let end = walk_segs(first, segs, |a, b, ctrl| {
+                fresh.push(Piece {
+                    a,
+                    b,
+                    ctrl,
+                    under,
+                    top: None,
+                    wind: [0, 0],
+                    stroke,
+                    fresh: true,
+                });
             });
-        });
-        if end != last {
-            return false;
+            if end != last {
+                continue;
+            }
+            for idx in chain_indices {
+                removed[idx] = true;
+            }
+            all_fresh.append(&mut fresh);
+            accepted[ri] = true;
+            any_accepted = true;
         }
-        let mut kept: Vec<Piece> = pieces
-            .iter()
-            .zip(&removed)
-            .filter(|(_, r)| !**r)
-            .map(|(p, _)| *p)
-            .collect();
-        kept.append(&mut fresh);
-        *self = assemble(kept, Overlay::None);
-        true
+
+        if any_accepted {
+            let mut kept: Vec<Piece> = pieces
+                .iter()
+                .zip(&removed)
+                .filter(|(_, r)| !**r)
+                .map(|(p, _)| *p)
+                .collect();
+            kept.append(&mut all_fresh);
+            *self = assemble(kept, Overlay::None);
+        }
+        accepted
     }
 
     /// Delete one edge. The faces on either side merge; the first label the
@@ -635,6 +685,78 @@ impl Map {
                 (face.fill, rings)
             })
             .collect()
+    }
+
+    /// Exact silhouette of all painted faces (outer + hole boundaries with
+    /// interior shared seams dissolved) in O(E) time with zero boolean overlays.
+    pub fn silhouette(&self) -> Vec<Ring> {
+        let n = self.halfs.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let is_boundary = |h: usize| -> bool {
+            let left = self.faces[self.halfs[h].face as usize].fill;
+            let right = self.faces[self.halfs[h ^ 1].face as usize].fill;
+            left != EMPTY && right == EMPTY
+        };
+
+        let mut visited = vec![false; n];
+        let mut rings = Vec::new();
+
+        for start in 0..n {
+            if visited[start] || !is_boundary(start) {
+                continue;
+            }
+            let mut ring = Ring {
+                start: self.verts[self.halfs[start].origin as usize],
+                segs: Vec::new(),
+            };
+            let mut edge = start;
+            let mut closed = false;
+            for _ in 0..=n {
+                if visited[edge] {
+                    closed = edge == start;
+                    break;
+                }
+                visited[edge] = true;
+                let half = self.halfs[edge];
+                let to = self.verts[self.halfs[edge ^ 1].origin as usize];
+                ring.segs.push(match half.ctrl {
+                    Some(c) => Seg::Quad(c, to),
+                    None => Seg::Line(to),
+                });
+
+                // Step around the destination vertex through filled faces until
+                // hitting the next outgoing half-edge that borders EMPTY.
+                let mut next = half.next as usize;
+                let mut found = None;
+                for _ in 0..=n {
+                    if next >= n {
+                        break;
+                    }
+                    if is_boundary(next) {
+                        found = Some(next);
+                        break;
+                    }
+                    // `next` is an interior seam between two filled faces; cross to
+                    // the adjacent filled face's outgoing edge at the same vertex.
+                    next = self.halfs[next ^ 1].next as usize;
+                }
+                let Some(next_edge) = found else {
+                    break;
+                };
+                edge = next_edge;
+                if edge == start {
+                    closed = true;
+                    break;
+                }
+            }
+            if closed && !ring.segs.is_empty() {
+                rings.push(ring);
+            }
+        }
+
+        rings
     }
 
     pub fn digest(&self) -> u64 {

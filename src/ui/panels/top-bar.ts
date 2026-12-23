@@ -215,8 +215,8 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       max-width: calc(100vw - 16px);
       pointer-events: none;
       --flipcel-shadow-panel: var(--flipcel-dock-shadow);
-      --flipcel-dock-control: 40px;
-      --flipcel-dock-row-h: 56px;
+      --flipcel-dock-control: 28px;
+      --flipcel-dock-row-h: 32px;
     }
 
     :host([dragging]),
@@ -233,8 +233,8 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       min-width: 0;
       z-index: 900;
       pointer-events: auto;
-      --flipcel-dock-control: 40px;
-      --flipcel-dock-row-h: 56px;
+      --flipcel-dock-control: 28px;
+      --flipcel-dock-row-h: 32px;
     }
 
     .block {
@@ -260,12 +260,12 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
     :host([docked]) .face {
       border-radius: calc(var(--block-radius) - var(--block-border-width, 0px));
-      padding: var(--flipcel-block-face-padding, 8px);
+      padding: 3px 5px;
       min-height: 0;
       height: 100%;
       overflow: auto;
       display: flex;
-      align-items: stretch;
+      align-items: center;
       justify-content: stretch;
     }
 
@@ -284,7 +284,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       flex-direction: row;
       flex-wrap: wrap;
       align-items: center;
-      gap: var(--flipcel-space-2, 8px);
+      gap: var(--flipcel-space-1, 4px);
       width: 100%;
       min-width: 0;
     }
@@ -297,6 +297,8 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       width: max-content;
       max-width: 100%;
       flex: 0 0 auto;
+      padding: 2px 4px;
+      gap: 3px;
     }
 
     .topbar-left-group,
@@ -310,7 +312,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     .topbar-playback,
     .dock-group-panels {
       align-items: center;
-      min-height: var(--flipcel-dock-row-h, 56px);
+      min-height: var(--flipcel-dock-row-h, 32px);
     }
 
     .topbar-left-group {
@@ -323,15 +325,15 @@ export class FlipCelTopBarPanel extends FloatingPanel {
     }
 
     .topbar-brand {
-      font-size: 18px;
-      font-weight: 800;
+      font-size: 13px;
+      font-weight: 750;
       letter-spacing: -0.025em;
       color: var(--flipcel-text-primary, #f0f0f0);
       white-space: nowrap;
       user-select: none;
       -webkit-user-select: none;
       line-height: 1;
-      padding-right: 2px;
+      padding: 0 3px 0 1px;
       cursor: grab;
     }
 
@@ -369,12 +371,13 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
     .fps-field input,
     .duration-input {
-      width: 38px;
+      width: 36px;
+      height: 22px;
       box-sizing: border-box;
       font: inherit;
-      padding: 4px 4px;
+      padding: 2px 3px;
       border: none;
-      border-radius: var(--flipcel-content-radius, 6px);
+      border-radius: var(--flipcel-content-radius, 5px);
       background: var(--flipcel-panel-depth, #070707);
       color: var(--flipcel-text-primary, #f0f0f0);
       text-align: center;
@@ -388,11 +391,11 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
     .pb-btn {
       appearance: none;
-      min-width: 28px;
-      height: 24px;
-      padding: 0 7px;
+      min-width: 24px;
+      height: 22px;
+      padding: 0 5px;
       border: none;
-      border-radius: var(--flipcel-content-radius, 6px);
+      border-radius: var(--flipcel-content-radius, 5px);
       background: var(--flipcel-panel-depth, #070707);
       color: var(--flipcel-panel-border, #8a8a8a);
       font: inherit;
@@ -468,11 +471,11 @@ export class FlipCelTopBarPanel extends FloatingPanel {
 
     /* Matches FloatingPanel's .panel-drag-pill */
     .topbar-drag-pill {
-      width: 6px;
-      height: 20px;
+      width: 3px;
+      height: 14px;
       border-radius: 999px;
       background: var(--block-border, var(--flipcel-panel-border, #8a8a8a));
-      opacity: 0.72;
+      opacity: 0.7;
       pointer-events: none;
       transition: opacity var(--flipcel-motion-quad-duration, 220ms)
         var(--flipcel-motion-quad-easing, cubic-bezier(0.45, 0, 0.55, 1));

@@ -20,6 +20,7 @@ import {
 } from "../../document/document";
 import { assetCache, assetStatusStore, pickMediaFile } from "../../document/assets";
 import { FloatingPanel } from "../primitives/floating-panel";
+import type { FlipCelSlider } from "../primitives/slider";
 import { phosphorIcon } from "../icons/phosphor";
 import { timelinePanelStyles } from "./timeline/styles";
 import type { LayersFrameSelection, ReverseMarker, TimelineSpanKeyframe } from "./timeline/types";
@@ -128,19 +129,18 @@ export class FlipCelLayersPanel extends FloatingPanel {
     return html`
       <div class="frame-scale-control" data-interactive title="Frame view scale">
         <span class="frame-scale-icon" aria-hidden="true">
-          ${phosphorIcon("arrows-left-right", 14)}
+          ${phosphorIcon("arrows-left-right", 12)}
         </span>
-        <input
-          type="range"
+        <flipcel-slider
+          compact
           class="frame-scale-slider"
-          aria-label="Frame view scale"
-          min=${String(MIN_FRAME_CELL_W)}
-          max=${String(MAX_FRAME_CELL_W)}
-          step="0.5"
-          .value=${String(this.frameCellW)}
-          @pointerdown=${(e: Event) => e.stopPropagation()}
+          label="Frame view scale"
+          .min=${MIN_FRAME_CELL_W}
+          .max=${MAX_FRAME_CELL_W}
+          .step=${0.5}
+          .value=${this.frameCellW}
           @input=${this.onFrameScaleInput}
-        />
+        ></flipcel-slider>
       </div>
       <div
         class="view-range-bar"
@@ -162,23 +162,23 @@ export class FlipCelLayersPanel extends FloatingPanel {
     ${timelinePanelStyles}
 
     :host {
-      --panel-width: 480px;
+      --panel-width: 460px;
       /* Row/frame pitch (layer rows, row controls, timeline cells). */
-      --layers-row-size: 28px;
+      --layers-row-size: 23px;
       /* Compact chrome: add/delete, keyframe tools, playback buttons. */
-      --layers-control-size: 22px;
-      --layers-side-width: 272px;
+      --layers-control-size: 19px;
+      --layers-side-width: 254px;
     }
 
     /* Full-width footer: frame scale slider on left, scrubber-aligned scrollbar on right. */
     .panel-footer {
       height: auto;
-      min-height: 36px;
+      min-height: 20px;
       max-height: none;
-      padding-top: 4px;
-      padding-bottom: 10px;
-      padding-left: var(--flipcel-block-face-padding, 8px);
-      padding-right: var(--flipcel-block-face-padding, 8px);
+      padding-top: 2px;
+      padding-bottom: 5px;
+      padding-left: var(--flipcel-block-face-padding, 5px);
+      padding-right: var(--flipcel-block-face-padding, 5px);
       align-items: center;
     }
 
@@ -199,7 +199,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .frame-scale-control {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       flex: 0 0 auto;
       width: var(--layers-side-width, 168px);
       min-width: 0;
@@ -219,55 +219,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .frame-scale-slider {
       flex: 1 1 auto;
       min-width: 0;
-      width: 100%;
-      height: 18px;
-      margin: 0;
-      -webkit-appearance: none;
-      appearance: none;
-      background: transparent;
-      cursor: pointer;
-    }
-
-    .frame-scale-slider:focus {
-      outline: none;
-    }
-
-    .frame-scale-slider::-webkit-slider-runnable-track {
-      height: 6px;
-      border-radius: 999px;
-      background: var(--block-depth-color, var(--flipcel-panel-depth, rgba(120, 120, 120, 0.28)));
-    }
-
-    .frame-scale-slider::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      width: 14px;
-      height: 14px;
-      margin-top: -4px;
-      border-radius: 50%;
-      background: var(--panel-accent, #4a6fb5);
-      border: none;
-    }
-
-    .frame-scale-slider:hover::-webkit-slider-thumb {
-      background: var(--panel-accent-hover, #3d5e9a);
-    }
-
-    .frame-scale-slider::-moz-range-track {
-      height: 6px;
-      border-radius: 999px;
-      background: var(--block-depth-color, var(--flipcel-panel-depth, rgba(120, 120, 120, 0.28)));
-    }
-
-    .frame-scale-slider::-moz-range-thumb {
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
-      background: var(--panel-accent, #4a6fb5);
-      border: none;
-    }
-
-    .frame-scale-slider:hover::-moz-range-thumb {
-      background: var(--panel-accent-hover, #3d5e9a);
+      --slider-h: 10px;
+      --slider-radius: 999px;
     }
 
     .block {
@@ -1781,8 +1734,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
   };
 
   private onFrameScaleInput = (e: Event) => {
-    const input = e.currentTarget as HTMLInputElement;
-    const nextW = parseFloat(input.value);
+    const slider = e.currentTarget as FlipCelSlider;
+    const nextW = Number(slider.value);
     if (!Number.isFinite(nextW)) return;
     const vp = this.framesViewportEl();
     const prevW = this.frameCellW;

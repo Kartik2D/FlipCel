@@ -151,6 +151,8 @@ export class ToolSession {
   /** World shift from the tile under the cursor back to the canonical tile. */
   private offsetTileShift: Px = { x: 0, y: 0 };
   private offsetKey = "";
+  private offsetRafId: number | null = null;
+  private offsetPendingVp: Px | null = null;
 
   constructor(deps: ToolSessionDeps) {
     this.deps = deps;
@@ -867,6 +869,18 @@ export class ToolSession {
       scheduler.invalidate(Surface.CHROME);
       return;
     }
+    if (!this.offsetShape || !this.offsetStartVp) return;
+    this.offsetPendingVp = vp;
+    if (this.offsetRafId !== null) return;
+    this.offsetRafId = requestAnimationFrame(() => {
+      this.offsetRafId = null;
+      const pending = this.offsetPendingVp;
+      this.offsetPendingVp = null;
+      if (pending) this.applyOffsetPreview(pending);
+    });
+  }
+
+  private applyOffsetPreview(vp: Px): void {
     const shape = this.offsetShape;
     const startVp = this.offsetStartVp;
     if (!shape || !startVp) return;
@@ -912,6 +926,15 @@ export class ToolSession {
   }
 
   private endOffset(): void {
+    if (this.offsetRafId !== null) {
+      cancelAnimationFrame(this.offsetRafId);
+      this.offsetRafId = null;
+    }
+    if (this.offsetPendingVp) {
+      const pending = this.offsetPendingVp;
+      this.offsetPendingVp = null;
+      this.applyOffsetPreview(pending);
+    }
     if (this.offsetMarquee.isTracking()) {
       this.commitLasso();
       return;

@@ -3,12 +3,16 @@
  * thumbnails, and discrete color-region mask extraction for Potrace vector
  * tracing.
  *
- * Key upgrades over flat per-triangle projection:
- * - Hardware Z-buffer (zero painter's-algorithm / zMean intersection spikes).
- * - Crease-angle (60°) auto-welded smooth vertex normals (cached per primitive).
- * - Per-pixel N·L cel shading in the fragment shader (silky smooth terminator).
- * - Dedicated non-antialiased mask pass (`antialias: false`) producing exact
- *   discrete region IDs with 1-px under-bleed masks for gap-free DCEL painting.
+ * Performance architecture:
+ * - Persistent indexed GPU buffers (VBO + IBO) cached per (gl, GlbPrimitive)
+ *   with `gl.STATIC_DRAW` — zero CPU vertex loops and zero `gl.bufferData`
+ *   uploads during camera orbit/pan/zoom/FOV or rigid-node animations.
+ * - Per-primitive `uModel`, `uNormalMat`, `uLitColor`, `uShadowColor` uniforms
+ *   (no per-vertex color attribute buffers).
+ * - Skinned meshes cache their posed GPU buffers by pose key so paused frames
+ *   also skip CPU skinning and uploads.
+ * - Crease-angle (60°) auto-welded smooth vertex normals cached per primitive.
+ * - Hardware Z-buffer + per-pixel N·L cel shading in the fragment shader.
  */
 import type { GlbAnimation, GlbPrimitive, GlbScene } from "../import/glb-parser";
 import {
@@ -51,6 +55,17 @@ export interface RenderedColorMasks {
 // ------------------------------------------------------------
 
 const CREASE_COS = Math.cos((60 * Math.PI) / 180);
+const IDENTITY_MAT4 = new Float32Array([
+  1, 0, 0, 0,
+  0, 1, 0, 0,
+  0, 0, 1, 0,
+  0, 0, 0, 1,
+]);
+const IDENTITY_MAT3 = new Float32Array([
+  1, 0, 0,
+  0, 1, 0,
+  0, 0, 1,
+]);
 
 function hexToRgb01(hex: string): [number, number, number] {
   const s = normalizeHex(hex).replace(/^#/, "");
@@ -59,6 +74,37 @@ function hexToRgb01(hex: string): [number, number, number] {
     parseInt(s.slice(2, 4), 16) / 255,
     parseInt(s.slice(4, 6), 16) / 255,
   ];
+}
+
+function idToRgb(id: number): [number, number, number] {
+  return [(id & 0xff) / 255, ((id >> 8) & 0xff) / 255, ((id >> 16) & 0xff) / 255];
+}
+
+function normalMat3FromMat4(m: ArrayLike<number>, out: Float32Array): Float32Array {
+  const a00 = m[0]!, a01 = m[1]!, a02 = m[2]!;
+  const a10 = m[4]!, a11 = m[5]!, a12 = m[6]!;
+  const a20 = m[8]!, a21 = m[9]!, a22 = m[10]!;
+
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = a12 * a20 - a10 * a22;
+  const c02 = a10 * a21 - a11 * a20;
+  const c10 = a02 * a21 - a01 * a22;
+  const c11 = a00 * a22 - a02 * a20;
+  const c12 = a01 * a20 - a00 * a21;
+  const c20 = a01 * a12 - a02 * a11;
+  const c21 = a02 * a10 - a00 * a12;
+  const c22 = a00 * a11 - a01 * a10;
+
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (Math.abs(det) < 1e-12) {
+    out.set(IDENTITY_MAT3);
+    return out;
+  }
+  const inv = 1 / det;
+  out[0] = c00 * inv; out[1] = c01 * inv; out[2] = c02 * inv;
+  out[3] = c10 * inv; out[4] = c11 * inv; out[5] = c12 * inv;
+  out[6] = c20 * inv; out[7] = c21 * inv; out[8] = c22 * inv;
+  return out;
 }
 
 function buildProjectionMatrix(
@@ -121,16 +167,12 @@ function getSmoothNormals(prim: GlbPrimitive): Float32Array {
   const vCount = Math.floor(pos.length / 3);
   const triCount = Math.floor(idx.length / 3);
 
-  // If the GLB already carries genuinely smooth normals across shared vertices,
-  // check quickly whether positions are welded or flat-split.
   const posKey = (v: number): string => {
     const o = v * 3;
     return `${Math.round(pos[o]! * 10000)},${Math.round(pos[o + 1]! * 10000)},${Math.round(pos[o + 2]! * 10000)}`;
   };
 
   if (prim.normals && prim.normals.length >= vCount * 3) {
-    // Detect flat-shaded split vertices: if distinct vertex indices share a
-    // position with different normals within crease angle, weld them smoothly.
     const seen = new Map<string, [number, number, number]>();
     let needsWeld = false;
     for (let v = 0; v < vCount; v++) {
@@ -155,7 +197,6 @@ function getSmoothNormals(prim: GlbPrimitive): Float32Array {
     }
   }
 
-  // Compute area-weighted face normals and bucket them by quantized position.
   const faceNormals = new Float32Array(triCount * 3);
   const faceUnits = new Float32Array(triCount * 3);
   const vertTris = new Map<string, number[]>();
@@ -192,7 +233,6 @@ function getSmoothNormals(prim: GlbPrimitive): Float32Array {
     }
   }
 
-  // Average face normals within CREASE_COS around each vertex's own face normal.
   const out = new Float32Array(vCount * 3);
   const vertOwnTri = new Int32Array(vCount).fill(-1);
   for (let ti = 0; ti < triCount; ti++) {
@@ -242,25 +282,47 @@ function getSmoothNormals(prim: GlbPrimitive): Float32Array {
 }
 
 // ------------------------------------------------------------
-// Shared WebGL shader contexts (AA preview + non-AA ID mask)
+// Persistent GPU Buffers & Shared WebGL Contexts
 // ------------------------------------------------------------
+
+interface CachedGpuPrim {
+  posBuf: WebGLBuffer;
+  normBuf: WebGLBuffer;
+  idxBuf: WebGLBuffer | null;
+  indexType: number;
+  count: number;
+  /** Local-space bounding center for fast depth sorting without vertex loops. */
+  center: [number, number, number];
+}
+
+interface CachedSkinSlot {
+  poseKey: string;
+  posBuf: WebGLBuffer;
+  normBuf: WebGLBuffer;
+  idxBuf: WebGLBuffer | null;
+  indexType: number;
+  count: number;
+}
 
 interface GlCelState {
   canvas: HTMLCanvasElement;
   gl: WebGLRenderingContext;
+  hasUint32Index: boolean;
   program: WebGLProgram;
   aPos: number;
   aNorm: number;
-  aLitColor: number;
-  aShadowColor: number;
+  uModel: WebGLUniformLocation | null;
+  uNormalMat: WebGLUniformLocation | null;
   uView: WebGLUniformLocation | null;
   uProj: WebGLUniformLocation | null;
   uLightDir: WebGLUniformLocation | null;
   uShadows: WebGLUniformLocation | null;
-  posBuf: WebGLBuffer;
-  normBuf: WebGLBuffer;
-  litBuf: WebGLBuffer;
-  shadowBuf: WebGLBuffer;
+  uLitColor: WebGLUniformLocation | null;
+  uShadowColor: WebGLUniformLocation | null;
+  primCache: WeakMap<GlbPrimitive, CachedGpuPrim>;
+  skinCache: WeakMap<GlbPrimitive, CachedSkinSlot>;
+  tmpModel: Float32Array;
+  tmpNormMat: Float32Array;
 }
 
 function createGlCelState(antialias: boolean): GlCelState | null {
@@ -274,35 +336,34 @@ function createGlCelState(antialias: boolean): GlCelState | null {
   });
   if (!gl) return null;
 
+  const hasUint32Index = Boolean(gl.getExtension("OES_element_index_uint"));
+
   const vsSrc = `
     attribute vec3 aPos;
     attribute vec3 aNorm;
-    attribute vec3 aLitColor;
-    attribute vec3 aShadowColor;
+    uniform mat4 uModel;
+    uniform mat3 uNormalMat;
     uniform mat4 uView;
     uniform mat4 uProj;
     varying vec3 vNorm;
-    varying vec3 vLit;
-    varying vec3 vShadow;
     void main() {
-      gl_Position = uProj * uView * vec4(aPos, 1.0);
-      vNorm = aNorm;
-      vLit = aLitColor;
-      vShadow = aShadowColor;
+      vec4 worldPos = uModel * vec4(aPos, 1.0);
+      gl_Position = uProj * uView * worldPos;
+      vNorm = uNormalMat * aNorm;
     }
   `;
   const fsSrc = `
     precision mediump float;
     uniform vec3 uLightDir;
     uniform float uShadows;
+    uniform vec3 uLitColor;
+    uniform vec3 uShadowColor;
     varying vec3 vNorm;
-    varying vec3 vLit;
-    varying vec3 vShadow;
     void main() {
       vec3 n = normalize(vNorm);
       if (!gl_FrontFacing) n = -n;
       float ndotl = dot(n, uLightDir);
-      vec3 col = (uShadows > 0.5 && ndotl < 0.0) ? vShadow : vLit;
+      vec3 col = (uShadows > 0.5 && ndotl < 0.0) ? uShadowColor : uLitColor;
       gl_FragColor = vec4(col, 1.0);
     }
   `;
@@ -329,28 +390,25 @@ function createGlCelState(antialias: boolean): GlCelState | null {
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
 
-  const posBuf = gl.createBuffer();
-  const normBuf = gl.createBuffer();
-  const litBuf = gl.createBuffer();
-  const shadowBuf = gl.createBuffer();
-  if (!posBuf || !normBuf || !litBuf || !shadowBuf) return null;
-
   return {
     canvas,
     gl,
+    hasUint32Index,
     program,
     aPos: gl.getAttribLocation(program, "aPos"),
     aNorm: gl.getAttribLocation(program, "aNorm"),
-    aLitColor: gl.getAttribLocation(program, "aLitColor"),
-    aShadowColor: gl.getAttribLocation(program, "aShadowColor"),
+    uModel: gl.getUniformLocation(program, "uModel"),
+    uNormalMat: gl.getUniformLocation(program, "uNormalMat"),
     uView: gl.getUniformLocation(program, "uView"),
     uProj: gl.getUniformLocation(program, "uProj"),
     uLightDir: gl.getUniformLocation(program, "uLightDir"),
     uShadows: gl.getUniformLocation(program, "uShadows"),
-    posBuf,
-    normBuf,
-    litBuf,
-    shadowBuf,
+    uLitColor: gl.getUniformLocation(program, "uLitColor"),
+    uShadowColor: gl.getUniformLocation(program, "uShadowColor"),
+    primCache: new WeakMap(),
+    skinCache: new WeakMap(),
+    tmpModel: new Float32Array(16),
+    tmpNormMat: new Float32Array(9),
   };
 }
 
@@ -367,8 +425,209 @@ function getMaskGl(): GlCelState | null {
   return cachedMaskGl;
 }
 
+function getOrUploadStaticPrim(
+  state: GlCelState,
+  prim: GlbPrimitive,
+): CachedGpuPrim | null {
+  const existing = state.primCache.get(prim);
+  if (existing) return existing;
+
+  const { gl } = state;
+  const vCount = Math.floor(prim.positions.length / 3);
+  const iCount = prim.indices.length;
+  if (vCount === 0 || iCount === 0) return null;
+
+  const smoothNorm = getSmoothNormals(prim);
+
+  // Compute local bounding center once for cheap depth ordering.
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const pos = prim.positions;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i]!, y = pos[i + 1]!, z = pos[i + 2]!;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  const center: [number, number, number] = [
+    (minX + maxX) * 0.5,
+    (minY + maxY) * 0.5,
+    (minZ + maxZ) * 0.5,
+  ];
+
+  const posBuf = gl.createBuffer();
+  const normBuf = gl.createBuffer();
+  if (!posBuf || !normBuf) return null;
+
+  const canIndex = vCount <= 65535 || state.hasUint32Index;
+  if (canIndex) {
+    const idxBuf = gl.createBuffer();
+    if (!idxBuf) return null;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, prim.positions, gl.STATIC_DRAW);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, smoothNorm, gl.STATIC_DRAW);
+
+    const useU16 = vCount <= 65535;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(
+      gl.ELEMENT_ARRAY_BUFFER,
+      useU16 ? new Uint16Array(prim.indices) : prim.indices,
+      gl.STATIC_DRAW,
+    );
+
+    const entry: CachedGpuPrim = {
+      posBuf,
+      normBuf,
+      idxBuf,
+      indexType: useU16 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
+      count: iCount,
+      center,
+    };
+    state.primCache.set(prim, entry);
+    return entry;
+  }
+
+  // Fallback for >65535 verts without OES_element_index_uint: un-indexed static VBO.
+  const triVerts = Math.floor(iCount / 3) * 3;
+  const flatPos = new Float32Array(triVerts * 3);
+  const flatNorm = new Float32Array(triVerts * 3);
+  for (let i = 0; i < triVerts; i++) {
+    const vi = prim.indices[i]! * 3;
+    const o = i * 3;
+    flatPos[o] = prim.positions[vi]!;
+    flatPos[o + 1] = prim.positions[vi + 1]!;
+    flatPos[o + 2] = prim.positions[vi + 2]!;
+    flatNorm[o] = smoothNorm[vi]!;
+    flatNorm[o + 1] = smoothNorm[vi + 1]!;
+    flatNorm[o + 2] = smoothNorm[vi + 2]!;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, flatPos, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, normBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, flatNorm, gl.STATIC_DRAW);
+
+  const entry: CachedGpuPrim = {
+    posBuf,
+    normBuf,
+    idxBuf: null,
+    indexType: 0,
+    count: triVerts,
+    center,
+  };
+  state.primCache.set(prim, entry);
+  return entry;
+}
+
+function getOrUploadSkinnedPrim(
+  state: GlCelState,
+  prim: GlbPrimitive,
+  skinMats: readonly Float64Array[],
+  poseKey: string,
+): CachedSkinSlot | null {
+  const { gl } = state;
+  const existing = state.skinCache.get(prim);
+  if (existing && existing.poseKey === poseKey) return existing;
+
+  const vCount = Math.floor(prim.positions.length / 3);
+  const iCount = prim.indices.length;
+  if (vCount === 0 || iCount === 0 || !prim.joints || !prim.weights) return null;
+
+  const smoothNorm = getSmoothNormals(prim);
+  const pos = prim.positions;
+  const worldPos = new Float32Array(vCount * 3);
+  const worldNorm = new Float32Array(vCount * 3);
+
+  for (let v = 0; v < vCount; v++) {
+    const px = pos[v * 3]!, py = pos[v * 3 + 1]!, pz = pos[v * 3 + 2]!;
+    const nx = smoothNorm[v * 3]!, ny = smoothNorm[v * 3 + 1]!, nz = smoothNorm[v * 3 + 2]!;
+    let wx = 0, wy = 0, wz = 0;
+    let wnx = 0, wny = 0, wnz = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = prim.weights[v * 4 + k]!;
+      if (w === 0) continue;
+      const jm = skinMats[prim.joints[v * 4 + k]!];
+      if (!jm) continue;
+      wx += w * (jm[0]! * px + jm[4]! * py + jm[8]! * pz + jm[12]!);
+      wy += w * (jm[1]! * px + jm[5]! * py + jm[9]! * pz + jm[13]!);
+      wz += w * (jm[2]! * px + jm[6]! * py + jm[10]! * pz + jm[14]!);
+      wnx += w * (jm[0]! * nx + jm[4]! * ny + jm[8]! * nz);
+      wny += w * (jm[1]! * nx + jm[5]! * ny + jm[9]! * nz);
+      wnz += w * (jm[2]! * nx + jm[6]! * ny + jm[10]! * nz);
+    }
+    const nLen = Math.hypot(wnx, wny, wnz) || 1;
+    worldPos[v * 3] = wx;
+    worldPos[v * 3 + 1] = wy;
+    worldPos[v * 3 + 2] = wz;
+    worldNorm[v * 3] = wnx / nLen;
+    worldNorm[v * 3 + 1] = wny / nLen;
+    worldNorm[v * 3 + 2] = wnz / nLen;
+  }
+
+  let slot = existing;
+  if (!slot) {
+    const posBuf = gl.createBuffer();
+    const normBuf = gl.createBuffer();
+    const idxBuf = gl.createBuffer();
+    if (!posBuf || !normBuf || !idxBuf) return null;
+    const useU16 = vCount <= 65535;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(
+      gl.ELEMENT_ARRAY_BUFFER,
+      useU16 ? new Uint16Array(prim.indices) : prim.indices,
+      gl.STATIC_DRAW,
+    );
+    slot = {
+      poseKey,
+      posBuf,
+      normBuf,
+      idxBuf,
+      indexType: useU16 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
+      count: iCount,
+    };
+    state.skinCache.set(prim, slot);
+  }
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, slot.posBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, worldPos, gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, slot.normBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, worldNorm, gl.DYNAMIC_DRAW);
+  slot.poseKey = poseKey;
+  return slot;
+}
+
 // ------------------------------------------------------------
-// Posed geometry packing (smooth world normals + discrete colors/IDs)
+// Pose evaluation cache (avoids recomputing node hierarchy on orbit/pan/zoom)
+// ------------------------------------------------------------
+
+const poseCache = new WeakMap<
+  GlbScene,
+  { key: string; pose: ReturnType<typeof evaluateScenePose> }
+>();
+
+function getEvaluatedPose(
+  scene: GlbScene,
+  animations: readonly GlbAnimation[],
+  timeSec: number,
+) {
+  const key =
+    animations.length === 0
+      ? "static"
+      : `${animations.map((a) => a.index).join(",")}:${Math.round(timeSec * 10000)}`;
+  const cached = poseCache.get(scene);
+  if (cached && cached.key === key) return { key, pose: cached.pose };
+  const pose = evaluateScenePose(scene, animations, timeSec);
+  poseCache.set(scene, { key, pose });
+  return { key, pose };
+}
+
+// ------------------------------------------------------------
+// Scene draw (shared between preview & discrete ID mask pass)
 // ------------------------------------------------------------
 
 interface ColorIdEntry {
@@ -379,45 +638,48 @@ interface ColorIdEntry {
   count: number;
 }
 
-interface PackedScene {
-  positions: Float32Array;
-  normals: Float32Array;
-  litColors: Float32Array;
-  shadowColors: Float32Array;
-  vertexCount: number;
-  idEntries: Map<number, ColorIdEntry>;
-}
-
-function idToRgb(id: number): [number, number, number] {
-  return [(id & 0xff) / 255, ((id >> 8) & 0xff) / 255, ((id >> 16) & 0xff) / 255];
-}
-
-function packPosedScene(
+function drawScene(
+  state: GlCelState,
   scene: GlbScene,
   cam: ResolvedCamera,
+  width: number,
+  height: number,
   opts: Stamp3dPreviewOptions,
+  zfar: number,
   encodeIds: boolean,
-): PackedScene {
+): Map<number, ColorIdEntry> {
+  const { canvas, gl } = state;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  gl.viewport(0, 0, width, height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.disable(gl.CULL_FACE);
+  gl.useProgram(state.program);
+
+  const aspect = width / Math.max(1, height);
+  const viewF32 = new Float32Array(cam.viewMatrix);
+  const projF32 = buildProjectionMatrix(cam, aspect, zfar);
+  const light = resolvePreviewLightDir(
+    cam.worldMatrix,
+    opts.lightAzimuthDeg ?? -35,
+    opts.lightElevationDeg ?? 40,
+  );
+  gl.uniformMatrix4fv(state.uView, false, viewF32);
+  gl.uniformMatrix4fv(state.uProj, false, projF32);
+  gl.uniform3f(state.uLightDir, light[0], light[1], light[2]);
+  gl.uniform1f(state.uShadows, opts.shadows ? 1 : 0);
+
   const animations = opts.animations ?? [];
-  const t = opts.timeSec ?? 0;
-  const pose = evaluateScenePose(scene, animations, t);
+  const timeSec = opts.timeSec ?? 0;
+  const { key: poseKey, pose } = getEvaluatedPose(scene, animations, timeSec);
   const darken = opts.shadowDarkenFactor ?? 0.6;
   const view = cam.viewMatrix;
-
-  let totalTris = 0;
-  for (const node of scene.nodes) {
-    if (node.mesh === null) continue;
-    const mesh = scene.meshes[node.mesh];
-    if (!mesh) continue;
-    for (const prim of mesh.primitives) {
-      totalTris += Math.floor(prim.indices.length / 3);
-    }
-  }
-
-  const positions = new Float32Array(totalTris * 9);
-  const normals = new Float32Array(totalTris * 9);
-  const litColors = new Float32Array(totalTris * 9);
-  const shadowColors = new Float32Array(totalTris * 9);
 
   const idEntries = new Map<number, ColorIdEntry>();
   const hexToId = new Map<string, number>();
@@ -432,13 +694,13 @@ function packPosedScene(
     return id;
   };
 
-  let outVerts = 0;
   let randomIdx = 0;
 
   for (const node of scene.nodes) {
     if (node.mesh === null) continue;
     const mesh = scene.meshes[node.mesh];
     if (!mesh) continue;
+
     const world = pose.worldMatrices[node.index]!;
     const skinMats =
       node.skin !== null ? pose.jointMatricesBySkin.get(node.skin) ?? null : null;
@@ -475,164 +737,72 @@ function packPosedScene(
         shadowRgb = hexToRgb01(shadowHex);
       }
 
-      const pos = prim.positions;
-      const srcNorm = getSmoothNormals(prim);
-      const vCount = Math.floor(pos.length / 3);
-      const worldPos = new Float32Array(vCount * 3);
-      const worldNorm = new Float32Array(vCount * 3);
+      gl.uniform3f(state.uLitColor, litRgb[0], litRgb[1], litRgb[2]);
+      gl.uniform3f(state.uShadowColor, shadowRgb[0], shadowRgb[1], shadowRgb[2]);
 
-      let zAcc = 0;
-      for (let v = 0; v < vCount; v++) {
-        const px = pos[v * 3]!;
-        const py = pos[v * 3 + 1]!;
-        const pz = pos[v * 3 + 2]!;
-        const nx = srcNorm[v * 3]!;
-        const ny = srcNorm[v * 3 + 1]!;
-        const nz = srcNorm[v * 3 + 2]!;
-        let wx = 0, wy = 0, wz = 0;
-        let wnx = 0, wny = 0, wnz = 0;
-        if (skinMats && prim.joints && prim.weights) {
-          for (let k = 0; k < 4; k++) {
-            const w = prim.weights[v * 4 + k]!;
-            if (w === 0) continue;
-            const jm = skinMats[prim.joints[v * 4 + k]!];
-            if (!jm) continue;
-            wx += w * (jm[0]! * px + jm[4]! * py + jm[8]! * pz + jm[12]!);
-            wy += w * (jm[1]! * px + jm[5]! * py + jm[9]! * pz + jm[13]!);
-            wz += w * (jm[2]! * px + jm[6]! * py + jm[10]! * pz + jm[14]!);
-            wnx += w * (jm[0]! * nx + jm[4]! * ny + jm[8]! * nz);
-            wny += w * (jm[1]! * nx + jm[5]! * ny + jm[9]! * nz);
-            wnz += w * (jm[2]! * nx + jm[6]! * ny + jm[10]! * nz);
-          }
+      const isSkinned = Boolean(skinMats && prim.joints && prim.weights);
+      if (isSkinned) {
+        const slot = getOrUploadSkinnedPrim(state, prim, skinMats!, poseKey);
+        if (!slot) continue;
+        gl.uniformMatrix4fv(state.uModel, false, IDENTITY_MAT4);
+        gl.uniformMatrix3fv(state.uNormalMat, false, IDENTITY_MAT3);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, slot.posBuf);
+        gl.enableVertexAttribArray(state.aPos);
+        gl.vertexAttribPointer(state.aPos, 3, gl.FLOAT, false, 0, 0);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, slot.normBuf);
+        gl.enableVertexAttribArray(state.aNorm);
+        gl.vertexAttribPointer(state.aNorm, 3, gl.FLOAT, false, 0, 0);
+
+        if (slot.idxBuf) {
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, slot.idxBuf);
+          gl.drawElements(gl.TRIANGLES, slot.count, slot.indexType, 0);
         } else {
-          wx = world[0]! * px + world[4]! * py + world[8]! * pz + world[12]!;
-          wy = world[1]! * px + world[5]! * py + world[9]! * pz + world[13]!;
-          wz = world[2]! * px + world[6]! * py + world[10]! * pz + world[14]!;
-          wnx = world[0]! * nx + world[4]! * ny + world[8]! * nz;
-          wny = world[1]! * nx + world[5]! * ny + world[9]! * nz;
-          wnz = world[2]! * nx + world[6]! * ny + world[10]! * nz;
+          gl.drawArrays(gl.TRIANGLES, 0, slot.count);
         }
-        const nLen = Math.hypot(wnx, wny, wnz) || 1;
-        worldPos[v * 3] = wx;
-        worldPos[v * 3 + 1] = wy;
-        worldPos[v * 3 + 2] = wz;
-        worldNorm[v * 3] = wnx / nLen;
-        worldNorm[v * 3 + 1] = wny / nLen;
-        worldNorm[v * 3 + 2] = wnz / nLen;
-        if (encodeIds) {
-          zAcc += view[2]! * wx + view[6]! * wy + view[10]! * wz + view[14]!;
+      } else {
+        const gpu = getOrUploadStaticPrim(state, prim);
+        if (!gpu) continue;
+
+        for (let k = 0; k < 16; k++) state.tmpModel[k] = world[k]!;
+        normalMat3FromMat4(world, state.tmpNormMat);
+        gl.uniformMatrix4fv(state.uModel, false, state.tmpModel);
+        gl.uniformMatrix3fv(state.uNormalMat, false, state.tmpNormMat);
+
+        if (litEntry) {
+          const [cx, cy, cz] = gpu.center;
+          const wx = world[0]! * cx + world[4]! * cy + world[8]! * cz + world[12]!;
+          const wy = world[1]! * cx + world[5]! * cy + world[9]! * cz + world[13]!;
+          const wz = world[2]! * cx + world[6]! * cy + world[10]! * cz + world[14]!;
+          const vz = view[2]! * wx + view[6]! * wy + view[10]! * wz + view[14]!;
+          litEntry.zSum += vz;
+          litEntry.count += 1;
+          if (shadowEntry && shadowEntry !== litEntry) {
+            shadowEntry.zSum += vz;
+            shadowEntry.count += 1;
+          }
         }
-      }
 
-      if (litEntry && vCount > 0) {
-        litEntry.zSum += zAcc;
-        litEntry.count += vCount;
-      }
-      if (shadowEntry && shadowEntry !== litEntry && vCount > 0) {
-        shadowEntry.zSum += zAcc;
-        shadowEntry.count += vCount;
-      }
+        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posBuf);
+        gl.enableVertexAttribArray(state.aPos);
+        gl.vertexAttribPointer(state.aPos, 3, gl.FLOAT, false, 0, 0);
 
-      const idx = prim.indices;
-      for (let ti = 0; ti + 2 < idx.length; ti += 3) {
-        const i0 = idx[ti]! * 3;
-        const i1 = idx[ti + 1]! * 3;
-        const i2 = idx[ti + 2]! * 3;
-        const base = outVerts * 3;
+        gl.bindBuffer(gl.ARRAY_BUFFER, gpu.normBuf);
+        gl.enableVertexAttribArray(state.aNorm);
+        gl.vertexAttribPointer(state.aNorm, 3, gl.FLOAT, false, 0, 0);
 
-        positions[base] = worldPos[i0]!;
-        positions[base + 1] = worldPos[i0 + 1]!;
-        positions[base + 2] = worldPos[i0 + 2]!;
-        positions[base + 3] = worldPos[i1]!;
-        positions[base + 4] = worldPos[i1 + 1]!;
-        positions[base + 5] = worldPos[i1 + 2]!;
-        positions[base + 6] = worldPos[i2]!;
-        positions[base + 7] = worldPos[i2 + 1]!;
-        positions[base + 8] = worldPos[i2 + 2]!;
-
-        normals[base] = worldNorm[i0]!;
-        normals[base + 1] = worldNorm[i0 + 1]!;
-        normals[base + 2] = worldNorm[i0 + 2]!;
-        normals[base + 3] = worldNorm[i1]!;
-        normals[base + 4] = worldNorm[i1 + 1]!;
-        normals[base + 5] = worldNorm[i1 + 2]!;
-        normals[base + 6] = worldNorm[i2]!;
-        normals[base + 7] = worldNorm[i2 + 1]!;
-        normals[base + 8] = worldNorm[i2 + 2]!;
-
-        for (let k = 0; k < 3; k++) {
-          const o = base + k * 3;
-          litColors[o] = litRgb[0];
-          litColors[o + 1] = litRgb[1];
-          litColors[o + 2] = litRgb[2];
-          shadowColors[o] = shadowRgb[0];
-          shadowColors[o + 1] = shadowRgb[1];
-          shadowColors[o + 2] = shadowRgb[2];
+        if (gpu.idxBuf) {
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.idxBuf);
+          gl.drawElements(gl.TRIANGLES, gpu.count, gpu.indexType, 0);
+        } else {
+          gl.drawArrays(gl.TRIANGLES, 0, gpu.count);
         }
-        outVerts += 3;
       }
     }
   }
 
-  return {
-    positions: positions.subarray(0, outVerts * 3),
-    normals: normals.subarray(0, outVerts * 3),
-    litColors: litColors.subarray(0, outVerts * 3),
-    shadowColors: shadowColors.subarray(0, outVerts * 3),
-    vertexCount: outVerts,
-    idEntries,
-  };
-}
-
-function drawPacked(
-  state: GlCelState,
-  packed: PackedScene,
-  cam: ResolvedCamera,
-  width: number,
-  height: number,
-  opts: Stamp3dPreviewOptions,
-  zfar: number,
-): void {
-  const { canvas, gl } = state;
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  gl.viewport(0, 0, width, height);
-  gl.clearColor(0, 0, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  if (packed.vertexCount === 0) return;
-
-  gl.enable(gl.DEPTH_TEST);
-  gl.depthFunc(gl.LEQUAL);
-  gl.disable(gl.CULL_FACE);
-  gl.useProgram(state.program);
-
-  const aspect = width / Math.max(1, height);
-  const viewF32 = new Float32Array(cam.viewMatrix);
-  const projF32 = buildProjectionMatrix(cam, aspect, zfar);
-  const light = resolvePreviewLightDir(
-    cam.worldMatrix,
-    opts.lightAzimuthDeg ?? -35,
-    opts.lightElevationDeg ?? 40,
-  );
-  gl.uniformMatrix4fv(state.uView, false, viewF32);
-  gl.uniformMatrix4fv(state.uProj, false, projF32);
-  gl.uniform3f(state.uLightDir, light[0], light[1], light[2]);
-  gl.uniform1f(state.uShadows, opts.shadows ? 1 : 0);
-
-  const bindAttr = (buf: WebGLBuffer, loc: number, data: Float32Array) => {
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
-  };
-  bindAttr(state.posBuf, state.aPos, packed.positions);
-  bindAttr(state.normBuf, state.aNorm, packed.normals);
-  bindAttr(state.litBuf, state.aLitColor, packed.litColors);
-  bindAttr(state.shadowBuf, state.aShadowColor, packed.shadowColors);
-
-  gl.drawArrays(gl.TRIANGLES, 0, packed.vertexCount);
+  return idEntries;
 }
 
 // ------------------------------------------------------------
@@ -654,20 +824,12 @@ export function renderGlbPreviewCanvas(
   const h = Math.max(1, Math.min(2048, Math.round(height)));
   const state = getPreviewGl();
   if (!state) return null;
-  const packed = packPosedScene(scene, cam, opts, false);
-  drawPacked(state, packed, cam, w, h, opts, zfar);
+  drawScene(state, scene, cam, w, h, opts, zfar, false);
   return state.canvas;
 }
 
 /**
  * Render discrete un-antialiased color-region masks ready for Potrace tracing.
- *
- * Uses a mathematically watertight bleed rule:
- *   When building the binary mask for region rank `r`, neighbor pixels with
- *   `rank(neighbor) > r` are expanded by 1 px underneath `rank(neighbor)` (and
- *   background `0` is NEVER expanded into). Painting the traced masks in rank
- *   order with `PaintMode.Over` produces a 100% gap-free native DCEL planar
- *   map with a razor-sharp silhouette and silky-smooth shadow terminator.
  */
 export function renderGlbColorMasks(
   scene: GlbScene,
@@ -682,14 +844,12 @@ export function renderGlbColorMasks(
   const state = getMaskGl();
   if (!state) return null;
 
-  const packed = packPosedScene(scene, cam, opts, true);
-  drawPacked(state, packed, cam, w, h, opts, zfar);
+  const idEntries = drawScene(state, scene, cam, w, h, opts, zfar, true);
 
   const gl = state.gl;
   const pixels = new Uint8Array(w * h * 4);
   gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 
-  // Flip vertically (WebGL origin is bottom-left) and extract raw IDs.
   const idGrid = new Int32Array(w * h);
   const present = new Set<number>();
   for (let y = 0; y < h; y++) {
@@ -699,7 +859,7 @@ export function renderGlbColorMasks(
       const si = srcRow + x * 4;
       if (pixels[si + 3]! < 128) continue;
       const id = pixels[si]! | (pixels[si + 1]! << 8) | (pixels[si + 2]! << 16);
-      if (id > 0 && packed.idEntries.has(id)) {
+      if (id > 0 && idEntries.has(id)) {
         idGrid[dstRow + x] = id;
         present.add(id);
       }
@@ -710,9 +870,8 @@ export function renderGlbColorMasks(
     return { width: w, height: h, regions: [] };
   }
 
-  // Order visible regions: lit before shadow, farthest mean Z first.
   const orderedEntries = [...present]
-    .map((id) => packed.idEntries.get(id)!)
+    .map((id) => idEntries.get(id)!)
     .sort((a, b) => {
       if (a.isShadow !== b.isShadow) return a.isShadow ? 1 : -1;
       const za = a.count > 0 ? a.zSum / a.count : 0;
@@ -720,7 +879,6 @@ export function renderGlbColorMasks(
       return za - zb;
     });
 
-  // Remap raw IDs to dense paint ranks 1..K.
   const idToRank = new Map<number, number>();
   for (let i = 0; i < orderedEntries.length; i++) {
     idToRank.set(orderedEntries[i]!.id, i + 1);
@@ -746,7 +904,7 @@ export function renderGlbColorMasks(
   }
 
   const regions: TracedRegionMask[] = [];
-  const pad = 2; // 1 px bleed + 1 px transparent border for clean Potrace framing
+  const pad = 2;
 
   for (let r = 1; r <= orderedEntries.length; r++) {
     if (maxX[r]! < minX[r]!) continue;
@@ -773,7 +931,6 @@ export function renderGlbColorMasks(
         const cur = rankGrid[row + x]!;
         let on = cur === r;
         if (!on && cur > r) {
-          // 1-px under-bleed into regions painted strictly AFTER `r` (never background 0).
           if (
             (x > 0 && rankGrid[row + x - 1] === r) ||
             (x + 1 < w && rankGrid[row + x + 1] === r) ||

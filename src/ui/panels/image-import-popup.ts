@@ -599,20 +599,18 @@ export class FlipCelImageImportPopup extends FloatingPanel {
     set: (n: number) => void,
   ): TemplateResult {
     return html`
-      <label>
-        <span>${label}: ${display}</span>
-        <input
-          type="range"
-          min=${min}
-          max=${max}
-          step=${step}
-          .value=${String(value)}
-          @input=${(e: Event) => {
-            set(Number((e.target as HTMLInputElement).value));
-            this.schedulePreview();
-          }}
-        />
-      </label>
+      <flipcel-slider
+        .label=${label}
+        .min=${min}
+        .max=${max}
+        .step=${step}
+        .value=${value}
+        .displayValue=${display}
+        @input=${(e: Event) => {
+          set(Number((e.currentTarget as HTMLElement & { value: number }).value));
+          this.schedulePreview();
+        }}
+      ></flipcel-slider>
     `;
   }
 

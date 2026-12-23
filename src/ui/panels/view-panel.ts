@@ -9,6 +9,7 @@ import {
   StoreController,
 } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
+import type { FlipCelSlider } from "../primitives/slider";
 
 @customElement("flipcel-view-panel")
 export class FlipCelViewPanel extends FloatingPanel {
@@ -25,9 +26,9 @@ export class FlipCelViewPanel extends FloatingPanel {
       flex-direction: row;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
       margin: 0;
-      min-height: 28px;
+      min-height: 22px;
     }
 
     .color-row > span {
@@ -42,9 +43,9 @@ export class FlipCelViewPanel extends FloatingPanel {
     .color-swatch {
       appearance: none;
       display: block;
-      width: 28px;
-      height: 28px;
-      flex: 0 0 28px;
+      width: 22px;
+      height: 22px;
+      flex: 0 0 22px;
       margin-left: auto;
       padding: 0;
       border-radius: var(--flipcel-content-radius);
@@ -81,72 +82,62 @@ export class FlipCelViewPanel extends FloatingPanel {
     const majorPct = Math.round(gridMajorOpacity * 100);
 
     return html`
-      <label>
-        <span>Spacing: ${gridSpacing}</span>
-        <input
-          type="range"
-          min="10"
-          max="500"
-          step="10"
-          .value=${String(gridSpacing)}
-          ?disabled=${!gridOn}
-          @input=${(e: Event) => {
-            this.updateViewOverlay({
-              gridSpacing: parseInt((e.target as HTMLInputElement).value, 10),
-            });
-          }}
-        />
-      </label>
-      <label>
-        <span>Major every: ${gridMajorEvery}</span>
-        <input
-          type="range"
-          min="2"
-          max="20"
-          step="1"
-          .value=${String(gridMajorEvery)}
-          ?disabled=${!gridOn}
-          @input=${(e: Event) => {
-            this.updateViewOverlay({
-              gridMajorEvery: parseInt((e.target as HTMLInputElement).value, 10),
-            });
-          }}
-        />
-      </label>
-      <label>
-        <span>Minor opacity: ${minorPct}%</span>
-        <input
-          type="range"
-          min="0"
-          max="30"
-          step="1"
-          .value=${String(minorPct)}
-          ?disabled=${!gridOn}
-          @input=${(e: Event) => {
-            this.updateViewOverlay({
-              gridMinorOpacity:
-                parseInt((e.target as HTMLInputElement).value, 10) / 100,
-            });
-          }}
-        />
-      </label>
-      <label>
-        <span>Major opacity: ${majorPct}%</span>
-        <input
-          type="range"
-          min="0"
-          max="40"
-          step="1"
-          .value=${String(majorPct)}
-          ?disabled=${!gridOn}
-          @input=${(e: Event) => {
-            this.updateViewOverlay({
-              gridMajorOpacity:
-                parseInt((e.target as HTMLInputElement).value, 10) / 100,
-            });
-          }}
-        />
-      </label>
+      <flipcel-slider
+        label="Spacing"
+        .min=${10}
+        .max=${500}
+        .step=${10}
+        .value=${gridSpacing}
+        ?disabled=${!gridOn}
+        @input=${(e: Event) => {
+          this.updateViewOverlay({
+            gridSpacing: Math.round((e.currentTarget as FlipCelSlider).value),
+          });
+        }}
+      ></flipcel-slider>
+      <flipcel-slider
+        label="Major every"
+        .min=${2}
+        .max=${20}
+        .step=${1}
+        .value=${gridMajorEvery}
+        ?disabled=${!gridOn}
+        @input=${(e: Event) => {
+          this.updateViewOverlay({
+            gridMajorEvery: Math.round((e.currentTarget as FlipCelSlider).value),
+          });
+        }}
+      ></flipcel-slider>
+      <flipcel-slider
+        label="Minor opacity"
+        .min=${0}
+        .max=${30}
+        .step=${1}
+        .value=${minorPct}
+        .displayValue=${`${minorPct}%`}
+        ?disabled=${!gridOn}
+        @input=${(e: Event) => {
+          this.updateViewOverlay({
+            gridMinorOpacity:
+              Math.round((e.currentTarget as FlipCelSlider).value) / 100,
+          });
+        }}
+      ></flipcel-slider>
+      <flipcel-slider
+        label="Major opacity"
+        .min=${0}
+        .max=${40}
+        .step=${1}
+        .value=${majorPct}
+        .displayValue=${`${majorPct}%`}
+        ?disabled=${!gridOn}
+        @input=${(e: Event) => {
+          this.updateViewOverlay({
+            gridMajorOpacity:
+              Math.round((e.currentTarget as FlipCelSlider).value) / 100,
+          });
+        }}
+      ></flipcel-slider>
     `;
   }
 
@@ -189,28 +180,24 @@ export class FlipCelViewPanel extends FloatingPanel {
                   }}
                 />
               </div>
-              <label>
-                <span>Outline: ${onionOutlineWidth}</span>
-                <input
-                  type="range"
-                  min="1"
-                  max="24"
-                  step="1"
-                  .value=${String(onionOutlineWidth)}
-                  ?disabled=${!onionOn || !onionOutline}
-                  @input=${(e: Event) => {
-                    this.updateViewOverlay({
-                      onionSkinOutlineWidth: parseInt(
-                        (e.target as HTMLInputElement).value,
-                        10,
-                      ),
-                    });
-                  }}
-                />
-              </label>
+              <flipcel-slider
+                label="Outline"
+                .min=${1}
+                .max=${24}
+                .step=${1}
+                .value=${onionOutlineWidth}
+                ?disabled=${!onionOn || !onionOutline}
+                @input=${(e: Event) => {
+                  this.updateViewOverlay({
+                    onionSkinOutlineWidth: Math.round(
+                      (e.currentTarget as FlipCelSlider).value,
+                    ),
+                  });
+                }}
+              ></flipcel-slider>
               <label>
                 <span>Layers</span>
-                <div class="row">
+                <div class="segmented">
                   <blocky-button
                     flat
                     .help=${"view.onion-active"}
@@ -263,23 +250,21 @@ export class FlipCelViewPanel extends FloatingPanel {
                   }}
                 ></button>
               </div>
-              <label>
-                <span>Opacity: ${onionOpacityPct}%</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  .value=${String(onionOpacityPct)}
-                  ?disabled=${!onionOn}
-                  @input=${(e: Event) => {
-                    this.updateViewOverlay({
-                      onionSkinOpacity:
-                        parseInt((e.target as HTMLInputElement).value, 10) / 100,
-                    });
-                  }}
-                />
-              </label>
+              <flipcel-slider
+                label="Opacity"
+                .min=${0}
+                .max=${100}
+                .step=${1}
+                .value=${onionOpacityPct}
+                .displayValue=${`${onionOpacityPct}%`}
+                ?disabled=${!onionOn}
+                @input=${(e: Event) => {
+                  this.updateViewOverlay({
+                    onionSkinOpacity:
+                      Math.round((e.currentTarget as FlipCelSlider).value) / 100,
+                  });
+                }}
+              ></flipcel-slider>
             </flipcel-panel-section>
             <flipcel-panel-section title="Grid" data-interactive>
               <div class="toggle">

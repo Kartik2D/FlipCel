@@ -159,10 +159,14 @@ export function simplifyChains(art: VectorLayer, picked: ReadonlyMap<string, Px>
   const edges = art.edges();
   const adj = adjacency(edges);
   const before = new Set(art.vertices().map(vertexKey));
-  const picks: Px[] = [];
-  let changed = false;
-  for (const c of chainsOf(edges, picked)) {
-    const pts = flattenSegs(c.verts[0], c.edges.map((e, i) => orientSeg(e, c.verts[i])));
+  const chains = chainsOf(edges, picked);
+  const batch: Array<{ chain: readonly Px[]; segs: readonly Seg[] }> = [];
+  const batchIndices: number[] = [];
+  const fittedByChain: Array<Seg[] | null> = new Array(chains.length).fill(null);
+
+  for (let i = 0; i < chains.length; i++) {
+    const c = chains[i]!;
+    const pts = flattenSegs(c.verts[0], c.edges.map((e, k) => orientSeg(e, c.verts[k])));
     let t0: Px;
     let t1: Px;
     if (c.closed) {
@@ -173,7 +177,25 @@ export function simplifyChains(art: VectorLayer, picked: ReadonlyMap<string, Px>
       [t0, t1] = anchorTangents(adj, c);
     }
     const cubics = fitCubics(pts, tol, t0, t1);
-    if (cubics.length === 0 || !art.replaceChain(c.verts, cubics)) {
+    if (cubics.length > 0) {
+      fittedByChain[i] = cubics;
+      batch.push({ chain: c.verts, segs: cubics });
+      batchIndices.push(i);
+    }
+  }
+
+  const acceptedBatch = batch.length > 0 ? art.replaceChains(batch) : [];
+  const accepted = new Array<boolean>(chains.length).fill(false);
+  for (let bi = 0; bi < batchIndices.length; bi++) {
+    accepted[batchIndices[bi]!] = acceptedBatch[bi] ?? false;
+  }
+
+  const picks: Px[] = [];
+  let changed = false;
+  for (let i = 0; i < chains.length; i++) {
+    const c = chains[i]!;
+    const cubics = fittedByChain[i];
+    if (!accepted[i] || !cubics) {
       picks.push(...c.verts.slice(c.closed ? 0 : 1, -1));
       continue;
     }
@@ -193,9 +215,11 @@ export function smoothChains(art: VectorLayer, picked: ReadonlyMap<string, Px>, 
   const edges = art.edges();
   const adj = adjacency(edges);
   const before = new Set(art.vertices().map(vertexKey));
+  const chains = chainsOf(edges, picked);
+  const batch: Array<{ chain: readonly Px[]; segs: readonly Seg[] }> = [];
   const picks: Px[] = [];
-  let changed = false;
-  for (const c of chainsOf(edges, picked)) {
+
+  for (const c of chains) {
     const t = splineTangents(adj, c);
     const segs: Seg[] = [];
     for (let i = 0; i + 1 < c.verts.length; i++) {
@@ -209,9 +233,12 @@ export function smoothChains(art: VectorLayer, picked: ReadonlyMap<string, Px>, 
         to: b,
       });
     }
-    if (art.replaceChain(c.verts, segs)) changed = true;
+    batch.push({ chain: c.verts, segs });
     picks.push(...c.verts.slice(c.closed ? 0 : 1, -1));
   }
+
+  const accepted = batch.length > 0 ? art.replaceChains(batch) : [];
+  const changed = accepted.some(Boolean);
   if (changed) picks.push(...addedVertices(art, before));
   return { changed, picks };
 }

@@ -29,11 +29,11 @@ export class FlipCelUniversalPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 280px;
+      --panel-width: 236px;
     }
 
     .theme-chip-btn {
-      width: 76px;
+      width: 64px;
     }
 
     .theme-option {
@@ -41,25 +41,25 @@ export class FlipCelUniversalPanel extends FloatingPanel {
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 4px;
       width: 100%;
       min-width: 0;
-      padding: 2px 0;
+      padding: 1px 0;
       box-sizing: border-box;
     }
 
     .theme-preview {
       display: block;
-      width: 36px;
-      height: 28px;
+      width: 32px;
+      height: 22px;
       flex: 0 0 auto;
-      border-radius: 6px;
+      border-radius: 5px;
       overflow: hidden;
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
     }
 
     .theme-label {
-      font-size: 12px;
+      font-size: 10.5px;
       line-height: 1.1;
       font-weight: 600;
     }

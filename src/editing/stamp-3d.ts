@@ -100,6 +100,8 @@ export class Stamp3dController {
   private active = false;
   private stamping = false;
   private lastAssetId: string | null = null;
+  private previewCacheKey = "";
+  private previewCacheCanvas: HTMLCanvasElement | null = null;
 
   constructor(
     renderer: StageRenderer,
@@ -771,29 +773,51 @@ export class Stamp3dController {
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
 
     if (asset && session.camera) {
-      const resolvedCam = stampCameraToResolved(session.camera);
-      const animations =
-        session.animationIndex >= 0 &&
-        session.animationIndex < asset.scene.animations.length
-          ? [asset.scene.animations[session.animationIndex]!]
-          : [];
-      const fps = Math.max(1, this.documentManager.getFrameRate());
-      const timeSec = animations.length > 0 ? session.animFrame / fps : 0;
-
+      const cam = session.camera;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const previewCanvas = renderGlbPreviewCanvas(
-        asset.scene,
-        resolvedCam,
-        Math.max(16, sw * dpr),
-        Math.max(16, sh * dpr),
-        {
-          colorMode: session.colorMode,
-          shadows: session.shadows,
-          animations,
-          timeSec,
-        },
-        Math.max(1000, session.camera.distance * 20),
-      );
+      const pw = Math.max(16, Math.round(sw * dpr));
+      const ph = Math.max(16, Math.round(sh * dpr));
+      const key = `${asset.id}|${cam.yaw.toFixed(4)}|${cam.pitch.toFixed(4)}|${cam.distance.toFixed(4)}|${cam.target[0].toFixed(4)},${cam.target[1].toFixed(4)},${cam.target[2].toFixed(4)}|${cam.fovDeg}|${cam.orthoYmag.toFixed(4)}|${session.animationIndex}|${session.animFrame}|${session.colorMode}|${session.shadows ? 1 : 0}|${pw}x${ph}`;
+
+      let previewCanvas = this.previewCacheCanvas;
+      if (this.previewCacheKey !== key || !previewCanvas) {
+        const resolvedCam = stampCameraToResolved(cam);
+        const animations =
+          session.animationIndex >= 0 &&
+          session.animationIndex < asset.scene.animations.length
+            ? [asset.scene.animations[session.animationIndex]!]
+            : [];
+        const fps = Math.max(1, this.documentManager.getFrameRate());
+        const timeSec = animations.length > 0 ? session.animFrame / fps : 0;
+
+        const rendered = renderGlbPreviewCanvas(
+          asset.scene,
+          resolvedCam,
+          pw,
+          ph,
+          {
+            colorMode: session.colorMode,
+            shadows: session.shadows,
+            animations,
+            timeSec,
+          },
+          Math.max(1000, cam.distance * 20),
+        );
+        if (rendered) {
+          if (!this.previewCacheCanvas) {
+            this.previewCacheCanvas = document.createElement("canvas");
+          }
+          this.previewCacheCanvas.width = rendered.width;
+          this.previewCacheCanvas.height = rendered.height;
+          const pctx = this.previewCacheCanvas.getContext("2d");
+          if (pctx) {
+            pctx.clearRect(0, 0, rendered.width, rendered.height);
+            pctx.drawImage(rendered, 0, 0);
+          }
+          this.previewCacheKey = key;
+          previewCanvas = this.previewCacheCanvas;
+        }
+      }
 
       if (previewCanvas) {
         ctx.save();

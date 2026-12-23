@@ -34,8 +34,8 @@ export class FlipCelLibraryPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 240px;
-      --panel-min-width: 200px;
+      --panel-width: 224px;
+      --panel-min-width: 184px;
     }
 
     .library-empty {

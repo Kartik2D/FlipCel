@@ -19,8 +19,8 @@ export class FlipCelHistoryPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 260px;
-      --panel-min-width: 200px;
+      --panel-width: 224px;
+      --panel-min-width: 180px;
     }
 
     .history-list {
@@ -42,10 +42,10 @@ export class FlipCelHistoryPanel extends FloatingPanel {
     .history-item {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       width: 100%;
       margin: 0;
-      padding: 7px 8px;
+      padding: 4px 6px;
       border: none;
       border-radius: var(--flipcel-content-radius, 6px);
       background: transparent;

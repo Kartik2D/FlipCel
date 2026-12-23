@@ -69,6 +69,15 @@ export class VectorMap {
      * whose start is the chain's first vertex and whose segments end at its last.
      */
     replaceChain(chain: Int32Array | number[], ring: Int32Array | number[]): boolean;
+    /**
+     * Batched `replaceChain`: `chains` is `[chainCount, (vertCount, x, y, ...) * chainCount]`
+     * and `rings` is a packed ring set with one ring per chain. Returns 1/0 per chain.
+     */
+    replaceChains(chains: Int32Array | number[], rings_data: Int32Array | number[]): Uint8Array;
+    /**
+     * Exact silhouette of all painted faces as a packed ring set (twips).
+     */
+    silhouette(): Int32Array;
     splitOffFace(x: number, y: number): VectorMap;
     splitOffFills(fills: Uint32Array | number[]): VectorMap;
     splitOff(rings: Int32Array | number[]): VectorMap;
@@ -123,6 +132,8 @@ export interface InitOutput {
     readonly vectormap_remapFills: (a: number, b: number, c: number) => void;
     readonly vectormap_removeEdge: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly vectormap_replaceChain: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly vectormap_replaceChains: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly vectormap_silhouette: (a: number) => [number, number];
     readonly vectormap_splitOff: (a: number, b: number, c: number) => number;
     readonly vectormap_splitOffFace: (a: number, b: number, c: number) => number;
     readonly vectormap_splitOffFills: (a: number, b: number, c: number) => number;

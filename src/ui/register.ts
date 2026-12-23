@@ -4,6 +4,7 @@
 import "./primitives/scrollbar";
 import "./primitives/scroll-strip";
 import "./primitives/block-button";
+import "./primitives/slider";
 import "./primitives/masonry";
 import "./primitives/panel-section";
 import "./primitives/disclosure";
@@ -39,6 +40,7 @@ import "./panels/help-popup";
 
 export { Block } from "./primitives/block";
 export { BlockyButton } from "./primitives/block-button";
+export { FlipCelSlider } from "./primitives/slider";
 export { FlipCelScrollbar } from "./primitives/scrollbar";
 export { FlipCelScrollStrip } from "./primitives/scroll-strip";
 export { FlipCelMasonry } from "./primitives/masonry";
@@ -79,6 +81,7 @@ export { FlipCelBlenderImportPopup } from "./panels/blender-import-popup";
 declare global {
   interface HTMLElementTagNameMap {
     "blocky-button": import("./primitives/block-button").BlockyButton;
+    "flipcel-slider": import("./primitives/slider").FlipCelSlider;
     "generic-color-picker": import("./color-picker/generic-picker").GenericColorPicker;
     "flipcel-scroll-strip": import("./primitives/scroll-strip").FlipCelScrollStrip;
     "flipcel-masonry": import("./primitives/masonry").FlipCelMasonry;

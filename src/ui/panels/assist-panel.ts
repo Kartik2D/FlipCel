@@ -21,6 +21,7 @@ import {
   StoreController,
 } from "../../state";
 import { FloatingPanel } from "../primitives/floating-panel";
+import type { FlipCelSlider } from "../primitives/slider";
 
 @customElement("flipcel-assist-panel")
 export class FlipCelAssistPanel extends FloatingPanel {
@@ -42,15 +43,15 @@ export class FlipCelAssistPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 600px;
+      --panel-width: 460px;
     }
 
     .qs-slider-labels {
       display: flex;
       justify-content: space-between;
-      font-size: 11px;
+      font-size: 10px;
       color: var(--flipcel-text-muted, #666);
-      margin-top: 2px;
+      margin-top: 1px;
     }
   `;
 
@@ -90,22 +91,20 @@ export class FlipCelAssistPanel extends FloatingPanel {
               }}
             />
           </div>
-          <label>
-            <span>Tolerance: ${s.tolerancePx}px</span>
-            <input
-              type="range"
-              min=${SNAP_TOLERANCE_MIN}
-              max=${SNAP_TOLERANCE_MAX}
-              step="1"
-              .value=${String(s.tolerancePx)}
-              ?disabled=${!on}
-              @input=${(e: Event) => {
-                this.updateSnap({
-                  tolerancePx: parseInt((e.target as HTMLInputElement).value, 10),
-                });
-              }}
-            />
-          </label>
+          <flipcel-slider
+            label="Tolerance"
+            .min=${SNAP_TOLERANCE_MIN}
+            .max=${SNAP_TOLERANCE_MAX}
+            .step=${1}
+            .value=${s.tolerancePx}
+            .displayValue=${`${s.tolerancePx}px`}
+            ?disabled=${!on}
+            @input=${(e: Event) => {
+              this.updateSnap({
+                tolerancePx: Math.round((e.currentTarget as FlipCelSlider).value),
+              });
+            }}
+          ></flipcel-slider>
           <flipcel-disclosure label="Advanced" data-interactive>
             <div class="toggle">
               <span>Snap to grid</span>
@@ -207,7 +206,7 @@ export class FlipCelAssistPanel extends FloatingPanel {
               }}
             />
           </div>
-          <div class="btn-group">
+          <div class="segmented">
             ${modes.map(
               (m) => html`
                 <blocky-button
@@ -223,28 +222,24 @@ export class FlipCelAssistPanel extends FloatingPanel {
           </div>
           ${sym.mode === "radial"
             ? html`
-                <label>
-                  <span>Count: ${sym.radialCount}</span>
-                  <input
-                    type="range"
-                    min="2"
-                    max="12"
-                    step="1"
-                    .value=${String(sym.radialCount)}
-                    ?disabled=${!sym.enabled}
-                    @input=${(e: Event) => {
-                      this.updateSymmetry({
-                        radialCount: parseInt(
-                          (e.target as HTMLInputElement).value,
-                          10,
-                        ),
-                      });
-                    }}
-                  />
-                </label>
+                <flipcel-slider
+                  label="Count"
+                  .min=${2}
+                  .max=${12}
+                  .step=${1}
+                  .value=${sym.radialCount}
+                  ?disabled=${!sym.enabled}
+                  @input=${(e: Event) => {
+                    this.updateSymmetry({
+                      radialCount: Math.round(
+                        (e.currentTarget as FlipCelSlider).value,
+                      ),
+                    });
+                  }}
+                ></flipcel-slider>
               `
             : nothing}
-          <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.7;">
+          <p style="margin: 2px 0 0; font-size: 10.5px; opacity: 0.7;">
             Drag the handle on the canvas to move the axis.
           </p>
         </flipcel-panel-section>
@@ -274,42 +269,40 @@ export class FlipCelAssistPanel extends FloatingPanel {
               }}
             />
           </div>
-          <label>
-            <span>Hold delay: ${(this.quickShapeHoldMs.value / 1000).toFixed(1)}s</span>
-            <input
-              type="range"
-              min=${QUICK_SHAPE_HOLD_MS_MIN}
-              max=${QUICK_SHAPE_HOLD_MS_MAX}
-              step="50"
-              .value=${String(this.quickShapeHoldMs.value)}
+          <flipcel-slider
+            label="Hold delay"
+            .min=${QUICK_SHAPE_HOLD_MS_MIN}
+            .max=${QUICK_SHAPE_HOLD_MS_MAX}
+            .step=${50}
+            .value=${this.quickShapeHoldMs.value}
+            .displayValue=${`${(this.quickShapeHoldMs.value / 1000).toFixed(1)}s`}
+            ?disabled=${!qsOn}
+            @input=${(e: Event) => {
+              const ms = Math.round((e.currentTarget as FlipCelSlider).value);
+              this.quickShapeHoldMs.set(clampQuickShapeHoldMs(ms));
+            }}
+          ></flipcel-slider>
+          <div>
+            <flipcel-slider
+              label="Style"
+              .min=${0}
+              .max=${100}
+              .step=${1}
+              .value=${Math.round(this.quickShapeCurveStyle.value * 100)}
+              .displayValue=${`${Math.round(this.quickShapeCurveStyle.value * 100)}%`}
               ?disabled=${!qsOn}
               @input=${(e: Event) => {
-                const ms = parseInt((e.target as HTMLInputElement).value, 10);
-                this.quickShapeHoldMs.set(clampQuickShapeHoldMs(ms));
-              }}
-            />
-          </label>
-          <label>
-            <span>Style</span>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              .value=${String(Math.round(this.quickShapeCurveStyle.value * 100))}
-              ?disabled=${!qsOn}
-              @input=${(e: Event) => {
-                const pct = parseInt((e.target as HTMLInputElement).value, 10);
+                const pct = Math.round((e.currentTarget as FlipCelSlider).value);
                 this.quickShapeCurveStyle.set(
                   clampQuickShapeCurveStyle(pct / 100),
                 );
               }}
-            />
+            ></flipcel-slider>
             <div class="qs-slider-labels">
               <span>Straight</span>
               <span>Curvy</span>
             </div>
-          </label>
+          </div>
         </flipcel-panel-section>
       `,
     );

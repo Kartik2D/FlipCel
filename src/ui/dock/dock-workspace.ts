@@ -317,9 +317,9 @@ export class FlipCelDockWorkspace extends LitElement {
     .dock-slot-title {
       margin: 0;
       font: inherit;
-      font-size: var(--flipcel-title-size, 13px);
+      font-size: var(--flipcel-title-size, 11.5px);
       font-weight: 600;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.015em;
       color: var(--flipcel-text-primary, #f0f0f0);
       overflow: hidden;
       text-overflow: ellipsis;
@@ -328,10 +328,11 @@ export class FlipCelDockWorkspace extends LitElement {
     }
 
     .dock-drag-pill {
-      width: 2.5rem;
-      height: 7px;
+      width: 24px;
+      height: 3px;
       border-radius: 999px;
       background: var(--flipcel-panel-border, #8a8a8a);
+      opacity: 0.7;
       flex-shrink: 0;
       pointer-events: none;
     }
@@ -340,13 +341,13 @@ export class FlipCelDockWorkspace extends LitElement {
     .dock-header-actions {
       display: inline-flex;
       align-items: center;
-      gap: var(--flipcel-space-1, 4px);
+      gap: var(--flipcel-space-1, 3px);
       flex: 0 0 auto;
     }
 
     .dock-dot-btn {
-      width: 22px;
-      height: 22px;
+      width: 16px;
+      height: 16px;
       box-sizing: border-box;
       border: none;
       border-radius: 50%;
@@ -363,13 +364,13 @@ export class FlipCelDockWorkspace extends LitElement {
     }
 
     .dock-dot-btn:hover {
-      filter: brightness(0.96);
+      filter: brightness(1.1);
     }
 
     .dock-dot-close::after {
       content: "";
-      width: 8px;
-      height: 8px;
+      width: 5px;
+      height: 5px;
       border-radius: 50%;
       background: currentColor;
     }
@@ -604,7 +605,7 @@ export class FlipCelDockWorkspace extends LitElement {
     }
     const ctx = FlipCelDockWorkspace.titleMeasureCtx;
     if (!ctx) return title.length * 7.5 + 4;
-    ctx.font = '600 13px Inter, system-ui, -apple-system, sans-serif';
+    ctx.font = '600 11.5px Inter, system-ui, -apple-system, sans-serif';
     return Math.ceil(ctx.measureText(title).width) + 2;
   }
 
@@ -617,10 +618,10 @@ export class FlipCelDockWorkspace extends LitElement {
     const title = meta?.title ?? panelId;
 
     const actionCount = isClosable ? 1 : 0;
-    const actionsW = actionCount === 0 ? 0 : actionCount * 22 + (actionCount - 1) * 4;
-    const padX = 16;
-    const gap = 6;
-    const pillW = 40;
+    const actionsW = actionCount === 0 ? 0 : actionCount * 16 + (actionCount - 1) * 3;
+    const padX = 10;
+    const gap = 5;
+    const pillW = 24;
     const titleW = this.measureTitleWidth(title);
     const availW = headerRect.width;
 

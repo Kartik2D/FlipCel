@@ -55,8 +55,8 @@ export class FlipCelToolsPanel extends FloatingPanel {
     const cs = face ? getComputedStyle(face) : null;
     const padX = cs
       ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
-      : 16;
-    return Math.ceil(38 + 16 + padX);
+      : 10;
+    return Math.ceil(28 + 6 + padX);
   }
 
   /** Use the compact tools header instead of the standard titled bar. */
@@ -68,9 +68,9 @@ export class FlipCelToolsPanel extends FloatingPanel {
     ${FloatingPanel.styles}
 
     :host {
-      --panel-width: 116px;
-      --panel-min-width: 96px;
-      --tools-header-h: 28px;
+      --panel-width: 76px;
+      --panel-min-width: 44px;
+      --tools-header-h: 16px;
     }
 
     /* Compact top bar — full-width grab, not the wide-panel header chrome. */
@@ -99,10 +99,11 @@ export class FlipCelToolsPanel extends FloatingPanel {
     }
 
     .tools-drag-pill {
-      width: 1.75rem;
-      height: 5px;
+      width: 20px;
+      height: 3px;
       border-radius: 999px;
       background: var(--block-border, #555555);
+      opacity: 0.7;
       flex-shrink: 0;
       pointer-events: none;
     }
@@ -112,10 +113,20 @@ export class FlipCelToolsPanel extends FloatingPanel {
         calc(var(--block-radius) - var(--block-border-width, 0px));
     }
 
+    .panel-form {
+      gap: 4px;
+    }
+
+    .panel-group {
+      padding: 3px;
+      --btn-icon-size: 28px;
+      --btn-gap: 3px;
+    }
+
     .panel-group blocky-button {
       display: block;
       width: 100%;
-      max-width: 44px;
+      max-width: 31px;
       justify-self: center;
       aspect-ratio: 1;
       box-sizing: border-box;
@@ -145,13 +156,13 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
     .mode-dot {
       position: absolute;
-      top: 5px;
-      right: 5px;
-      width: 7px;
-      height: 7px;
+      top: 3px;
+      right: 3px;
+      width: 5.5px;
+      height: 5.5px;
       border-radius: 50%;
       pointer-events: none;
-      box-shadow: 0 0 0 1.5px var(--flipcel-accent-contrast, #ffffff);
+      box-shadow: 0 0 0 1px var(--flipcel-accent-contrast, #ffffff);
     }
 
     .mode-dot.mode-positive {
@@ -335,7 +346,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
 
   render() {
     return this.renderToolsBlock(html`
-      <flipcel-masonry class="panel-form" min-col="96" data-interactive>
+      <flipcel-masonry class="panel-form" min-col="62" data-interactive>
         ${FlipCelToolsPanel.TOOL_GROUPS.map(
           (group) => html`
             <div class="panel-group btn-group-icons">

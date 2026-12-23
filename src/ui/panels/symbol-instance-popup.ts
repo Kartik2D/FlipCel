@@ -1,6 +1,7 @@
 import { html, css, nothing } from "lit";
 import { customElement, state } from "lit/decorators.js";
 import { PopupWindow } from "../primitives/popup-window";
+import type { FlipCelSlider } from "../primitives/slider";
 import { anchorPanelBelowTrigger, raisePanelZIndex } from "../primitives/panel-anchor";
 
 export interface SymbolInstancePopupModel {
@@ -122,16 +123,6 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
       width: 100%;
       font: inherit;
       padding: 3px 4px;
-    }
-
-    .opacity-row {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .opacity-row input[type="range"] {
-      width: 100%;
     }
   `;
 
@@ -262,28 +253,25 @@ export class FlipCelSymbolInstancePopup extends PopupWindow {
             </select>
           `
         : nothing}
-      <div class="opacity-row">
-        <span>Opacity ${Math.round((m.opacity ?? 1) * 100)}%</span>
-        <input
-          type="range"
-          min="0"
-          max="100"
-          step="1"
-          .value=${String(Math.round((m.opacity ?? 1) * 100))}
-          data-interactive
-          @input=${(e: Event) => {
-            const v = Number((e.target as HTMLInputElement).value);
-            if (!Number.isFinite(v)) return;
-            this.model = { ...m, opacity: v / 100 };
-            this.emit("instance-opacity-change", { opacity: v / 100, commit: false });
-          }}
-          @change=${(e: Event) => {
-            const v = Number((e.target as HTMLInputElement).value);
-            if (!Number.isFinite(v)) return;
-            this.emit("instance-opacity-change", { opacity: v / 100, commit: true });
-          }}
-        />
-      </div>
+      <flipcel-slider
+        label="Opacity"
+        .min=${0}
+        .max=${100}
+        .step=${1}
+        .value=${Math.round((m.opacity ?? 1) * 100)}
+        .displayValue=${`${Math.round((m.opacity ?? 1) * 100)}%`}
+        @input=${(e: Event) => {
+          const v = Math.round((e.currentTarget as FlipCelSlider).value);
+          if (!Number.isFinite(v)) return;
+          this.model = { ...m, opacity: v / 100 };
+          this.emit("instance-opacity-change", { opacity: v / 100, commit: false });
+        }}
+        @change=${(e: Event) => {
+          const v = Math.round((e.currentTarget as FlipCelSlider).value);
+          if (!Number.isFinite(v)) return;
+          this.emit("instance-opacity-change", { opacity: v / 100, commit: true });
+        }}
+      ></flipcel-slider>
       <div class="row">
         <blocky-button flat accent @click=${() => this.emit("instance-edit")}
           >Edit Symbol</blocky-button

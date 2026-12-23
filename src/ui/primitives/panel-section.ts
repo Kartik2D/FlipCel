@@ -30,12 +30,13 @@ export class FlipCelPanelSection extends LitElement {
     }
 
     .section-title {
-      margin: 0 0 var(--flipcel-space-2, 8px);
+      margin: 0 0 var(--flipcel-space-1, 4px);
       font: inherit;
-      font-size: var(--flipcel-block-font-size, 11px);
-      font-weight: 500;
+      font-size: 10.5px;
+      font-weight: 600;
       letter-spacing: var(--flipcel-letter-spacing, -0.011em);
-      color: var(--flipcel-text-primary, #1a1a1a);
+      color: var(--flipcel-text-muted, #888888);
+      text-transform: none;
     }
 
     :host([center-title]) .section-title {
@@ -45,7 +46,7 @@ export class FlipCelPanelSection extends LitElement {
     .section-body {
       display: flex;
       flex-direction: column;
-      gap: var(--flipcel-space-2, 8px);
+      gap: var(--flipcel-space-2, 5px);
       min-width: 0;
     }
 
