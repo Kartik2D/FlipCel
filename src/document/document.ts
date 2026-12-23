@@ -1595,6 +1595,27 @@ export class DocumentManager {
     for (const id of [...this.loadedContent.keys()]) {
       if (!this.tracks.some((t) => t.id === id)) this.loadedContent.delete(id);
     }
+    if (this.editMultipleFrames && this.emfRange) {
+      const validIds = this.emfRange.layerIds.filter((id) => {
+        const t = this.getTrack(id);
+        return t != null && isVectorTrack(t) && !t.locked;
+      });
+      if (validIds.length === 0) {
+        this.clearEditMultipleFramesState();
+        this.reloadCurrentFrame();
+      } else if (validIds.length !== this.emfRange.layerIds.length) {
+        const dropped = this.emfRange.layerIds.filter((id) => !validIds.includes(id));
+        for (const id of dropped) {
+          this.commitEditMultipleFramesForLayer(id);
+          if (this.loadedContent.get(id) === EMF_LOADED_SENTINEL) {
+            this.loadedContent.delete(id);
+          }
+        }
+        this.emfRange = { ...this.emfRange, layerIds: validIds };
+        this.renderer.setEmfLayerIds(validIds);
+        this.reloadCurrentFrame();
+      }
+    }
     this.applyEffectiveVisibility(state.soloLayerId);
     this.publish();
   }
@@ -1660,18 +1681,24 @@ export class DocumentManager {
    * selected item. Timeline snapshots with nothing dirty skip exportJSON.
    */
   commitDirtyLayerContent(): boolean {
-    if (this.editMultipleFrames) {
-      return this.commitEditMultipleFrames();
-    }
     const ids = new Set(this.renderer.consumeDirtyLayerIds());
     for (const layerId of this.renderer.getSelectionLayerIds()) ids.add(layerId);
+    // EMF always writes its cells back; non-EMF dirty layers commit normally.
+    if (this.editMultipleFrames) return this.commitLayersContent(ids);
     if (ids.size === 0) return false;
     return this.commitLayersContent(ids);
   }
 
   commitLayersContent(layerIds: Iterable<string>): boolean {
-    if (this.editMultipleFrames) {
-      return this.commitEditMultipleFrames();
+    if (this.editMultipleFrames && this.emfRange) {
+      const emfSet = new Set(this.emfRange.layerIds);
+      let changed = this.commitEditMultipleFrames();
+      for (const layerId of layerIds) {
+        if (emfSet.has(layerId)) continue;
+        if (this.commitLayerContent(layerId, { publish: false })) changed = true;
+      }
+      if (changed) this.publish();
+      return changed;
     }
     let changed = false;
     for (const layerId of layerIds) {
@@ -1740,6 +1767,7 @@ export class DocumentManager {
 
     const { start, end } = this.emfRange;
     const expectedFrames = this.keyframeFramesInRange(track, start, end);
+    const expectedSet = new Set(expectedFrames);
 
     const partitions = this.renderer.exportLayerContentsByKeyframe(
       layerId,
@@ -1754,16 +1782,24 @@ export class DocumentManager {
     if (
       this.currentFrame >= start &&
       this.currentFrame <= end &&
-      !expectedFrames.includes(this.currentFrame)
+      !expectedSet.has(this.currentFrame)
     ) {
       const playheadJson = partitions.get(this.currentFrame) ?? "";
-      if (playheadJson) expectedFrames.push(this.currentFrame);
+      if (playheadJson) {
+        expectedFrames.push(this.currentFrame);
+        expectedSet.add(this.currentFrame);
+      }
     }
 
     let changed = false;
 
     const writeFrame = (frameIndex: number, json: string): boolean => {
-      if (frameIndex < start || frameIndex > end) return false;
+      // Every partition comes from an overlay cell (loaded keyframe, seeded
+      // cell, or a part extracted from one), so straddling holds that start
+      // before `start` are valid targets. Only reject frames off the timeline.
+      if (!expectedSet.has(frameIndex) && (frameIndex < 0 || frameIndex >= this.duration)) {
+        return false;
+      }
       const stamped = json ? withLayerName(json, track.name) : "";
       const kf = track.keyframes.find((k) => k.frameIndex === frameIndex);
       const prev = kf ? (this.content.get(kf.contentId) ?? "") : "";
@@ -1787,7 +1823,7 @@ export class DocumentManager {
     }
 
     for (const [frameIndex, json] of partitions) {
-      if (expectedFrames.includes(frameIndex)) continue;
+      if (expectedSet.has(frameIndex)) continue;
       if (!json) continue;
       if (writeFrame(frameIndex, json)) changed = true;
     }
@@ -2947,6 +2983,20 @@ export class DocumentManager {
     return this.emfRange ? { ...this.emfRange, layerIds: [...this.emfRange.layerIds] } : null;
   }
 
+  /** Add a newly created vector layer (e.g. Extract Layer) into the active EMF range. */
+  includeLayerInEmf(layerId: string): void {
+    if (!this.editMultipleFrames || !this.emfRange) return;
+    if (!this.emfRange.layerIds.includes(layerId)) {
+      this.emfRange = {
+        ...this.emfRange,
+        layerIds: [...this.emfRange.layerIds, layerId],
+      };
+      this.renderer.setEmfLayerIds(this.emfRange.layerIds);
+    }
+    this.loadedContent.set(layerId, EMF_LOADED_SENTINEL);
+    this.publish();
+  }
+
   /**
    * Enter or leave Flash-style Edit Multiple Frames. Caller must commit live
    * edits before enabling. While on, unique contents in the range are shown
@@ -2959,10 +3009,17 @@ export class DocumentManager {
       if (!range || range.layerIds.length === 0) return false;
       const layerIds = range.layerIds.filter((id) => {
         const t = this.getTrack(id);
-        return t != null && isVectorTrack(t);
+        return t != null && isVectorTrack(t) && !t.locked;
       });
       if (layerIds.length === 0) return false;
       const [start, end] = this.normalizeRange(range.start, range.end);
+      // Clear stale sentinels for layers that left the EMF set so they reload cleanly.
+      const nextSet = new Set(layerIds);
+      for (const [layerId, loaded] of [...this.loadedContent.entries()]) {
+        if (loaded === EMF_LOADED_SENTINEL && !nextSet.has(layerId)) {
+          this.loadedContent.delete(layerId);
+        }
+      }
       this.editMultipleFrames = true;
       this.emfRange = {
         layerIds,
@@ -2986,6 +3043,8 @@ export class DocumentManager {
     if (!this.emfRange) return;
     const { layerIds, start, end } = this.emfRange;
     const emfSet = new Set(layerIds);
+
+    this.renderer.setEmfLayerIds(layerIds);
 
     const solo = layerStore.get().soloLayerId;
     this.renderer.setTimelineTime(this.currentFrame, this.frameRate);
@@ -3021,16 +3080,27 @@ export class DocumentManager {
         STAGE_LAYER_ID,
     );
 
+    const fallbackFrame =
+      this.currentFrame >= start && this.currentFrame <= end
+        ? this.currentFrame
+        : start;
+
     for (const layerId of layerIds) {
       const track = this.getTrack(layerId);
       if (!track) continue;
       const contents: Array<{ keyframeFrame: number; json: string }> = [];
       for (const kf of track.keyframes) {
         if (kf.holdUntil < start || kf.frameIndex > end) continue;
-        if (kf.contentId === EMPTY_CONTENT_ID) continue;
-        const json = this.content.get(kf.contentId) ?? "";
-        if (!json) continue;
+        const json = kf.contentId === EMPTY_CONTENT_ID
+          ? ""
+          : (this.content.get(kf.contentId) ?? "");
         contents.push({ keyframeFrame: kf.frameIndex, json });
+      }
+      // If the layer has no keyframes intersecting [start, end], seed one
+      // empty cell so drawing tools can paint into it immediately (untouched
+      // empty cells are ignored on commit).
+      if (contents.length === 0) {
+        contents.push({ keyframeFrame: fallbackFrame, json: "" });
       }
       this.renderer.setLayerContentsByKeyframe(layerId, contents);
       this.loadedContent.set(layerId, EMF_LOADED_SENTINEL);
@@ -3353,6 +3423,14 @@ export class DocumentManager {
     activeLayerId: string,
     soloLayerId: string | null = null,
   ): void {
+    const prevEmf =
+      this.editMultipleFrames && this.emfRange
+        ? {
+            start: this.emfRange.start,
+            end: this.emfRange.end,
+            layerIds: [...this.emfRange.layerIds],
+          }
+        : null;
     this.clearEditMultipleFramesState();
     this.frameRate = state.frameRate;
     this.symbols = new Map(
@@ -3375,6 +3453,25 @@ export class DocumentManager {
     }
     this.updateLayerStoreFromTracks(activeLayerId, soloLayerId);
 
+    // Preserve EMF across Undo/Redo when the selected tracks still exist.
+    if (prevEmf) {
+      const validIds = prevEmf.layerIds.filter((id) => {
+        const t = this.getTrack(id);
+        return t != null && isVectorTrack(t) && !t.locked;
+      });
+      if (validIds.length > 0) {
+        const [start, end] = this.normalizeRange(prevEmf.start, prevEmf.end);
+        this.editMultipleFrames = true;
+        this.emfRange = { layerIds: validIds, start, end };
+        this.rebuildEditMultipleFramesOverlay();
+        this.syncContextBackdrop();
+        this.onContextChanged?.();
+        this.bumpFxRevision();
+        this.publish();
+        return;
+      }
+    }
+
     // Reload Paper. Compare against loadedContent so unchanged layers skip
     // the reimport; structure changes (added/removed layers) are handled by
     // restoreLayersSnapshot itself.
@@ -3389,11 +3486,13 @@ export class DocumentManager {
   private clearEditMultipleFramesState(): void {
     if (!this.editMultipleFrames && !this.emfRange) {
       this.renderer.setEmfPlayheadFrame(null);
+      this.renderer.setEmfLayerIds(null);
       return;
     }
     this.editMultipleFrames = false;
     this.emfRange = null;
     this.renderer.setEmfPlayheadFrame(null);
+    this.renderer.setEmfLayerIds(null);
     for (const [layerId, loaded] of [...this.loadedContent.entries()]) {
       if (loaded === EMF_LOADED_SENTINEL) this.loadedContent.delete(layerId);
     }

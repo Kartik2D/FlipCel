@@ -33,7 +33,6 @@ import { DirectSelectController } from "../editing/direct-select";
 import { CreatePointsController } from "../editing/create-points";
 import { ArtisticTextController } from "../editing/artistic-text";
 import { Stamp3dController } from "../editing/stamp-3d";
-import { MagnetController } from "../editing/magnet";
 import { MagicMoveController } from "../editing/magic-move";
 import { MagicMorphController } from "../editing/magic-morph";
 import { HistoryManager } from "../document/history";
@@ -149,6 +148,7 @@ import {
   isImageFile,
   pickImageFile,
 } from "../import/image-import";
+import { commitTracedImageToActiveLayer } from "../import/posterize-trace";
 import {
   fileToSvgText,
   importSvgOntoActiveLayer,
@@ -212,7 +212,6 @@ class App {
   private createPointsController: CreatePointsController;
   private artisticTextController: ArtisticTextController;
   private stamp3dController: Stamp3dController;
-  private magnetController: MagnetController;
   private magicMoveController: MagicMoveController;
   private magicMorphController: MagicMorphController;
   private historyManager: HistoryManager;
@@ -363,7 +362,6 @@ class App {
       this.chromeLayer,
       this.tracer,
     );
-    this.magnetController = new MagnetController(this.renderer, this.camera);
     this.magicMoveController = new MagicMoveController(
       this.renderer,
       this.camera,
@@ -435,10 +433,6 @@ class App {
     this.artisticTextController.setSnapshotCallback(() => this.historyManager.snapshot());
     this.stamp3dController.setSnapshotCallback(() => this.historyManager.snapshot("3D Stamp"));
     this.stamp3dController.setFramesStampedCallback(() => this.requestRedraw());
-    this.magnetController.setSnapshotCallback(() => this.historyManager.snapshot());
-    this.magnetController.setLiveEditStartCallback(() =>
-      this.documentManager.refreshOnionSkin(),
-    );
 
     // Get panel Lit elements
     this.colorPanel = document.getElementById("color-panel") as FlipCelColorPanel;
@@ -608,6 +602,7 @@ class App {
       closeFunctionsPanelHidden: () => this.functionsPanel.close("hidden"),
       closeSettingsPanel: () => this.universalPanel.hidePanel(),
       closeFilePanel: () => this.filePanel.hidePanel(),
+      clearOffset: () => this.toolSession?.clearOffset(),
       switchTool: (tool) => this.switchTool(tool),
       requestRedraw: () => this.requestRedraw(),
       fitStageInView: (immediate) => this.fitStageInView(immediate),
@@ -760,7 +755,6 @@ class App {
       createPointsController: this.createPointsController,
       artisticTextController: this.artisticTextController,
       stamp3dController: this.stamp3dController,
-      magnetController: this.magnetController,
       magicMoveController: this.magicMoveController,
       magicMorphController: this.magicMorphController,
       renderer: this.renderer,
@@ -1115,7 +1109,7 @@ class App {
       this.renderer.updateConfig(config);
     });
 
-    // Tool settings store - update UI overlay with brush tip + magnet size
+    // Tool settings store - update UI overlay with brush tip
     toolSettingsStore.subscribe((settings) => {
       const brushSettings = settings.brush as {
         sizeMax?: number;
@@ -1130,10 +1124,6 @@ class App {
       }
       if (typeof brushSettings.angle === "number") {
         this.feedbackLayer.setBrushTipAngle(brushSettings.angle);
-      }
-      const magnetSettings = settings.magnet as { size?: number } | undefined;
-      if (magnetSettings && typeof magnetSettings.size === "number") {
-        this.feedbackLayer.setMagnetSize(magnetSettings.size);
       }
     });
 
@@ -1425,9 +1415,6 @@ class App {
     if (tool !== "magic-morph") {
       this.magicMorphController.deactivate();
     }
-    if (tool !== "magnet" && this.magnetController.hasActiveStroke()) {
-      this.magnetController.handleCancel();
-    }
   }
 
   private onModeCycle() {
@@ -1456,10 +1443,6 @@ class App {
     }
     if (typeof brushSettings.angle === "number") {
       this.feedbackLayer.setBrushTipAngle(brushSettings.angle);
-    }
-    const magnetSettings = settings.magnet as { size?: number } | undefined;
-    if (magnetSettings && typeof magnetSettings.size === "number") {
-      this.feedbackLayer.setMagnetSize(magnetSettings.size);
     }
   }
 
@@ -2420,6 +2403,10 @@ class App {
       return { ...current, layers: nextLayers, activeLayerId: id };
     });
     this.renderer.reorderLayers(layerStore.get().layers.map((layer) => layer.id));
+    if (this.documentManager.isEditMultipleFrames()) {
+      this.documentManager.syncFromLayerStore(layerStore.get());
+      this.documentManager.includeLayerInEmf(id);
+    }
     this.renderer.moveSelectionToLayer(id);
     this.selectionController.markSelectionAsModified();
     this.requestRedraw();
@@ -2713,7 +2700,7 @@ class App {
       this.directSelectController.clearSelection();
 
       const stage = stageStore.get();
-      const ok = importSvgOntoActiveLayer(this.renderer, detail.svg, {
+      const ok = commitTracedImageToActiveLayer(this.renderer, detail.traced, {
         stageWidth: stage.width,
         stageHeight: stage.height,
       });

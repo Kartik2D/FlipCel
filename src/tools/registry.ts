@@ -1,6 +1,6 @@
 /**
  * Centralized tool registry — metadata + pixel paint tools + stub tools.
- * Controllers (select / magnet / etc.) live under editing/; tool modules
+ * Controllers (select / direct-select / etc.) live under editing/; tool modules
  * register hotkeys, icons, and settings schemas for the UI.
  */
 import type { InferSettings, SettingsSchema } from "./types";
@@ -12,7 +12,6 @@ import { directSelect } from "./direct-select";
 import { createPoints } from "./create-points";
 import { artisticText } from "./artistic-text";
 import { stamp3d } from "./stamp-3d";
-import { magnet } from "./magnet";
 import { magicMove } from "./magic-move";
 import { magicMorph } from "./magic-morph";
 import { pan } from "./pan";
@@ -40,7 +39,6 @@ export { directSelect } from "./direct-select";
 export { createPoints } from "./create-points";
 export { artisticText } from "./artistic-text";
 export { stamp3d } from "./stamp-3d";
-export { magnet } from "./magnet";
 export { magicMove } from "./magic-move";
 export { magicMorph } from "./magic-morph";
 export { pan } from "./pan";
@@ -63,7 +61,6 @@ export const tools = [
   createPoints,
   artisticText,
   stamp3d,
-  magnet,
   magicMove,
   magicMorph,
   pan,

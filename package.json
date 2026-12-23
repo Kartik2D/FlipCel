@@ -14,14 +14,15 @@
     "check:tweens": "node --import ./scripts/ts-resolve.mjs src/document/tweens.check.ts",
     "check:refit": "node --import ./scripts/ts-resolve.mjs src/editing/direct-select/refit.check.ts",
     "check:offset": "node --import ./scripts/ts-resolve.mjs src/geometry/offset.check.ts",
+    "check:emf": "node --import ./scripts/ts-resolve.mjs src/render/emf-cells.check.ts",
     "check:fx": "node --import ./scripts/ts-resolve.mjs src/render/fx/params.check.ts",
     "check:tiling": "node --import ./scripts/ts-resolve.mjs src/geometry/tiling.check.ts",
     "check:blender-import": "node --import ./scripts/ts-resolve.mjs src/import/blender-projection-import.check.ts",
     "check:glb-import": "node --import ./scripts/ts-resolve.mjs src/import/glb-import.check.ts",
-    "check:glb-export": "node --import ./scripts/ts-resolve.mjs src/export/glb-export.check.ts"
+    "check:glb-export": "node --import ./scripts/ts-resolve.mjs src/export/glb-export.check.ts",
+    "check:posterize": "node --import ./scripts/ts-resolve.mjs src/import/posterize.check.ts"
   },
   "dependencies": {
-    "@visioncortex/vtracer": "^1.0.0-alpha.4",
     "esm-potrace-wasm": "^0.4.1",
     "lit": "^3.3.1",
     "reinvented-color-wheel": "^0.4.0"

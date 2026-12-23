@@ -91,6 +91,7 @@ function rasterizeLayersRgba(
   maskW: number,
   maskH: number,
   scope: SelectLayerScope,
+  atFrame: number | null = null,
 ): ImageData | null {
   const canvas = document.createElement("canvas");
   canvas.width = maskW;
@@ -104,7 +105,8 @@ function rasterizeLayersRgba(
   const sx = maskW / Math.max(config.viewportWidth, 1);
   const sy = maskH / Math.max(config.viewportHeight, 1);
   const view = mulAffine([sx, 0, 0, sy, 0, 0], camera.getTransformMatrix());
-  renderer.drawFillScope(ctx, view, scope);
+  if (atFrame !== null) renderer.drawCellFillScope(ctx, view, scope, atFrame);
+  else renderer.drawFillScope(ctx, view, scope);
   return ctx.getImageData(0, 0, maskW, maskH);
 }
 
@@ -837,10 +839,66 @@ export async function fillAt(
 ): Promise<boolean> {
   const gapPx = options.gapPx ?? 0;
   const scope: SelectLayerScope = options.scope === "active" ? "active" : "all";
+  if (deps.renderer.isEmfActive()) {
+    return fillEmfCellsAt(deps, viewportPoint, color, { ...options, gapPx, scope });
+  }
   const pocket = fillPocketAt(deps, viewportPoint, color, scope);
   if (pocket !== null) return pocket;
   // Unbounded empty space: raster chamber fill (gap 0 still seals AA pinholes).
   return fillGasAt(deps, viewportPoint, color, { ...options, gapPx: Math.max(1, gapPx), scope });
+}
+
+/**
+ * Per-cell EMF fill: every editable cell in the EMF selection evaluates its own
+ * vector pocket first, and falls back to an isolated per-frame raster gap fill
+ * so frames never leak into or block each other.
+ */
+async function fillEmfCellsAt(
+  deps: FillRegionDeps,
+  viewportPoint: { x: number; y: number },
+  color: string,
+  options: FillOptions,
+): Promise<boolean> {
+  const scope: SelectLayerScope = options.scope === "active" ? "active" : "all";
+  const cells = deps.renderer.editableCells(scope);
+  if (cells.length === 0) return false;
+
+  const tile = getActiveTileRect();
+  const raw = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+  const world = tile ? wrapPointToTile(raw, tile).wrapped : raw;
+  const fill = deps.renderer.getPalette().fillFor(color);
+
+  let changed = false;
+  const gapTargets: Array<{ layerId: string; cellFrame: number | null }> = [];
+
+  for (const { layerId, cell } of cells) {
+    const face = cell.art.faceAt(world);
+    if (face !== 0) {
+      if (face !== fill && deps.renderer.fillFaceAtCell(layerId, cell.frame, world, fill)) {
+        changed = true;
+      }
+      continue;
+    }
+    // Empty space under the pointer: try enclosed vector pocket on this cell first.
+    if (deps.renderer.fillFaceAtCell(layerId, cell.frame, world, fill)) {
+      changed = true;
+      continue;
+    }
+    gapTargets.push({ layerId, cellFrame: cell.frame });
+  }
+
+  const gapOpts: FillOptions = {
+    ...options,
+    gapPx: Math.max(1, options.gapPx ?? 0),
+    scope,
+  };
+  for (const target of gapTargets) {
+    if (await fillGasAt(deps, viewportPoint, color, gapOpts, target)) {
+      changed = true;
+    }
+  }
+
+  return changed;
 }
 
 /** Gas-pressure chamber fill. */
@@ -849,11 +907,20 @@ async function fillGasAt(
   viewportPoint: { x: number; y: number },
   color: string,
   options: FillOptions,
+  targetCell?: { layerId: string; cellFrame: number | null },
 ): Promise<boolean> {
   const config = deps.getConfig();
   const { maskW, maskH } = maskSize(config.viewportWidth, config.viewportHeight);
   const scope = options.scope === "active" ? "active" : "all";
-  const image = rasterizeLayersRgba(deps.renderer, deps.camera, config, maskW, maskH, scope);
+  const image = rasterizeLayersRgba(
+    deps.renderer,
+    deps.camera,
+    config,
+    maskW,
+    maskH,
+    scope,
+    targetCell ? targetCell.cellFrame : null,
+  );
   if (!image) return false;
 
   const seedX = Math.min(
@@ -965,6 +1032,24 @@ async function fillGasAt(
   const fill = deps.renderer.getPalette().fillFor(color);
   const raw = deps.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
   const world = tile ? wrapPointToTile(raw, tile).wrapped : raw;
+
+  if (targetCell) {
+    if (!seed.empty) {
+      return deps.renderer.paintInsideCell(
+        targetCell.layerId,
+        targetCell.cellFrame,
+        rings,
+        fill,
+        world,
+      );
+    }
+    return deps.renderer.paintBehindCell(
+      targetCell.layerId,
+      targetCell.cellFrame,
+      rings,
+      fill,
+    );
+  }
 
   if (!seed.empty) {
     const hit = deps.renderer.hitTest(world, scope);

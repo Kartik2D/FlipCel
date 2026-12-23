@@ -87,6 +87,16 @@ export interface Cell {
   instances: PlacedInstance[];
 }
 
+export interface CellRef {
+  layerId: string;
+  cellFrame: number | null;
+}
+
+export interface EditableCell {
+  layerId: string;
+  cell: Cell;
+}
+
 interface OutlineStyle {
   thickness: number;
   curve: number;
@@ -346,6 +356,7 @@ export class StageRenderer {
   private order: string[] = [];
   private activeLayerId: string | null = null;
   private emfPlayheadFrame: number | null = null;
+  private emfLayerIds: ReadonlySet<string> | null = null;
 
   private imageResolver: (assetId: string) => HTMLImageElement | null = () => null;
   private resolver: SymbolResolver = NULL_RESOLVER;
@@ -895,11 +906,93 @@ export class StageRenderer {
   }
 
   setEmfPlayheadFrame(frame: number | null): void {
+    if (this.emfPlayheadFrame === frame) return;
     this.emfPlayheadFrame = frame;
+    if (this.isEmfActive()) this.requestRender();
   }
 
   getEmfPlayheadFrame(): number | null {
     return this.emfPlayheadFrame;
+  }
+
+  setEmfLayerIds(layerIds: Iterable<string> | null): void {
+    const next = layerIds ? new Set(layerIds) : null;
+    const normalized = next && next.size > 0 ? next : null;
+    const prev = this.emfLayerIds;
+    const same =
+      prev === normalized ||
+      (prev !== null &&
+        normalized !== null &&
+        prev.size === normalized.size &&
+        [...prev].every((id) => normalized.has(id)));
+    if (same) return;
+    this.emfLayerIds = normalized;
+    this.requestRender();
+  }
+
+  isEmfActive(): boolean {
+    return this.emfLayerIds !== null && this.emfLayerIds.size > 0;
+  }
+
+  isEmfLayer(layerId: string): boolean {
+    return this.emfLayerIds?.has(layerId) ?? false;
+  }
+
+  cellAt(layerId: string, cellFrame: number | null): Cell | null {
+    const layer = this.layers.get(layerId);
+    if (!layer || layer.imageAsset) return null;
+    return layer.cells.find((c) => c.frame === cellFrame) ?? null;
+  }
+
+  /** Cell covering the EMF playhead on `layer`, or null when none. */
+  private emfPlayheadCell(layer: StageLayer): Cell | null {
+    if (!this.isEmfLayer(layer.id) || layer.cells.length === 0) return null;
+    const frame = this.emfPlayheadFrame;
+    if (frame == null) return layer.cells[layer.cells.length - 1] ?? null;
+    let best: Cell | null = null;
+    for (const c of layer.cells) {
+      if (c.frame != null && c.frame <= frame && (!best || (best.frame ?? -1) < c.frame)) {
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /** Cells ordered top-to-bottom visually (playhead cell first in EMF). */
+  private layerCellsTopFirst(layer: StageLayer): Cell[] {
+    if (layer.cells.length <= 1) return [...layer.cells];
+    const playhead = this.emfPlayheadCell(layer);
+    const out: Cell[] = [];
+    if (playhead) out.push(playhead);
+    for (let i = layer.cells.length - 1; i >= 0; i--) {
+      const c = layer.cells[i]!;
+      if (c !== playhead) out.push(c);
+    }
+    return out;
+  }
+
+  /** All editable cells in scope (bottom-to-top layer order, ascending frame order). */
+  editableCells(scope: SelectLayerScope = "all"): EditableCell[] {
+    const layers = this.selectableLayersTopFirst(scope, this.selectableFilter).reverse();
+    const out: EditableCell[] = [];
+    for (const layer of layers) {
+      for (const cell of layer.cells) {
+        out.push({ layerId: layer.id, cell });
+      }
+    }
+    return out;
+  }
+
+  /** All editable cells in visual top-to-bottom hit order (playhead cell first per EMF layer). */
+  editableCellsTopFirst(scope: SelectLayerScope = "all"): EditableCell[] {
+    const layers = this.selectableLayersTopFirst(scope, this.selectableFilter);
+    const out: EditableCell[] = [];
+    for (const layer of layers) {
+      for (const cell of this.layerCellsTopFirst(layer)) {
+        out.push({ layerId: layer.id, cell });
+      }
+    }
+    return out;
   }
 
   /** Cell new strokes go into on `layerId` (EMF: the playhead bucket). */
@@ -931,6 +1024,65 @@ export class StageRenderer {
   // ------------------------------------------------------------
   // Painting
   // ------------------------------------------------------------
+
+  /** Paint rings (world px) onto a specific `(layerId, cellFrame)` cell. */
+  paintCell(
+    layerId: string,
+    cellFrame: number | null,
+    rings: Ring[],
+    fill: number,
+    mode: PaintMode = PaintMode.Over,
+    target = 0,
+  ): boolean {
+    if (rings.length === 0) return false;
+    const cell = this.cellAt(layerId, cellFrame);
+    if (!cell) return false;
+    cell.art.paint(rings, fill, mode, target);
+    this.markLayerDirty(layerId);
+    return true;
+  }
+
+  eraseCell(layerId: string, cellFrame: number | null, rings: Ring[]): boolean {
+    return this.paintCell(layerId, cellFrame, rings, 0, PaintMode.Erase, 0);
+  }
+
+  paintBehindCell(layerId: string, cellFrame: number | null, rings: Ring[], fill: number): boolean {
+    return this.paintCell(layerId, cellFrame, rings, fill, PaintMode.Behind, 0);
+  }
+
+  paintInsideCell(layerId: string, cellFrame: number | null, rings: Ring[], fill: number, at: Px): boolean {
+    if (rings.length === 0) return false;
+    const cell = this.cellAt(layerId, cellFrame);
+    if (!cell) return false;
+    const target = cell.art.faceAt(at);
+    if (target === 0) return this.paintCell(layerId, cellFrame, rings, fill, PaintMode.Behind, 0);
+    return this.paintCell(layerId, cellFrame, rings, fill, PaintMode.Inside, target);
+  }
+
+  fillFaceAtCell(layerId: string, cellFrame: number | null, at: Px, fill: number): boolean {
+    const cell = this.cellAt(layerId, cellFrame);
+    if (!cell) return false;
+    if (!cell.art.fillAt(at, fill)) return false;
+    this.markLayerDirty(layerId);
+    return true;
+  }
+
+  stampOntoCell(
+    layerId: string,
+    cellFrame: number | null,
+    art: VectorLayer,
+    instances: PlacedInstance[],
+    xf: Affine = IDENTITY,
+  ): boolean {
+    const cell = this.cellAt(layerId, cellFrame);
+    if (!cell) return false;
+    cell.art.stamp(art, xf);
+    for (const inst of instances) {
+      cell.instances.push({ ...cloneInstance(inst), matrix: mulAffine(xf, inst.matrix) });
+    }
+    this.markLayerDirty(layerId);
+    return true;
+  }
 
   /** Paint rings (world px) onto the active layer. */
   paint(rings: Ring[], fill: number, mode: PaintMode = PaintMode.Over, target = 0, layerId = this.activeLayerId): boolean {
@@ -1001,7 +1153,17 @@ export class StageRenderer {
   // ------------------------------------------------------------
 
   private selectableLayersTopFirst(scope: SelectLayerScope, selectable: (id: string) => boolean): StageLayer[] {
-    const ids = scope === "active" && this.activeLayerId ? [this.activeLayerId] : [...this.order].reverse();
+    let ids: string[];
+    if (this.isEmfActive()) {
+      const emf = this.emfLayerIds!;
+      if (scope === "active" && this.activeLayerId && emf.has(this.activeLayerId)) {
+        ids = [this.activeLayerId];
+      } else {
+        ids = [...this.order].reverse().filter((id) => emf.has(id));
+      }
+    } else {
+      ids = scope === "active" && this.activeLayerId ? [this.activeLayerId] : [...this.order].reverse();
+    }
     const out: StageLayer[] = [];
     for (const id of ids) {
       const layer = this.layers.get(id);
@@ -1023,8 +1185,7 @@ export class StageRenderer {
   hitTest(world: Px, scope: SelectLayerScope = "all"): Hit | null {
     world = this.wrapWorld(world);
     for (const layer of this.selectableLayersTopFirst(scope, this.selectableFilter)) {
-      for (let ci = layer.cells.length - 1; ci >= 0; ci--) {
-        const cell = layer.cells[ci];
+      for (const cell of this.layerCellsTopFirst(layer)) {
         for (let i = cell.instances.length - 1; i >= 0; i--) {
           const inst = cell.instances[i];
           if (this.instanceContains(inst, world, 0)) {
@@ -1060,8 +1221,7 @@ export class StageRenderer {
         const fill = p.base.faceAt(local);
         if (fill !== 0) return this.palette.colorOf(fill);
       }
-      for (let ci = layer.cells.length - 1; ci >= 0; ci--) {
-        const cell = layer.cells[ci];
+      for (const cell of this.layerCellsTopFirst(layer)) {
         for (let i = cell.instances.length - 1; i >= 0; i--) {
           const c = this.instanceColorAt(cell.instances[i], world, 0);
           if (c) return c;
@@ -1394,6 +1554,31 @@ export class StageRenderer {
 
   /** Move the whole selection onto another layer (stamp there on place). */
   moveSelectionToLayer(layerId: string): void {
+    const to = this.layers.get(layerId);
+    const hasEmfParts = this.isEmfActive() && this.selection.some((p) => p.cellFrame !== null);
+    if (hasEmfParts && to && !to.imageAsset) {
+      // Preserve per-frame isolation when extracting a multi-frame selection.
+      if (to.cells.length === 1 && to.cells[0]!.frame === null && to.cells[0]!.art.isEmpty() && to.cells[0]!.instances.length === 0) {
+        this.freeCell(to.cells[0]!);
+        to.cells = [];
+      }
+      const fallbackFrame = this.emfPlayheadFrame ?? 0;
+      for (const p of this.selection) {
+        const from = this.layers.get(p.layerId);
+        if (from) from.dirty = true;
+        const frame = p.cellFrame ?? fallbackFrame;
+        if (!to.cells.some((c) => c.frame === frame)) {
+          to.cells.push(this.newCell(frame));
+        }
+        p.layerId = layerId;
+        p.cellFrame = frame;
+      }
+      to.cells.sort((a, b) => (a.frame ?? 0) - (b.frame ?? 0));
+      to.dirty = true;
+      this.requestRender();
+      return;
+    }
+
     const cellFrame = this.targetCell(layerId)?.frame ?? null;
     for (const p of this.selection) {
       const from = this.layers.get(p.layerId);
@@ -1401,7 +1586,6 @@ export class StageRenderer {
       p.layerId = layerId;
       p.cellFrame = cellFrame;
     }
-    const to = this.layers.get(layerId);
     if (to) to.dirty = true;
     this.requestRender();
   }
@@ -1614,7 +1798,7 @@ export class StageRenderer {
   }
 
   // ------------------------------------------------------------
-  // Snap / magnet geometry access
+  // Snap geometry access
   // ------------------------------------------------------------
 
   /** Vertices of committed art on selectable layers (world px). */
@@ -1670,7 +1854,7 @@ export class StageRenderer {
     return out;
   }
 
-  /** The active layer's editable kernel (direct select / magnet). */
+  /** The active layer's playhead kernel (fallback for single-cell callers). */
   activeArt(): VectorLayer | null {
     return this.activeLayerId ? (this.targetCell(this.activeLayerId)?.art ?? null) : null;
   }
@@ -1890,20 +2074,46 @@ export class StageRenderer {
           this.drawImage(target, layerView, layer.imageAsset);
           return;
         }
-        for (const cell of layer.cells) {
+        const dimSiblings = this.isEmfLayer(layer.id) && layer.cells.length > 1;
+        const playheadCell = dimSiblings ? this.emfPlayheadCell(layer) : null;
+        const drawCell = (cell: Cell, alpha: number) => {
           target.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
-          this.paintOutline(target, silhouetteRings(cell.art), outline);
-          this.drawArt(target, cell.art, layerZoom, 1);
-          for (const inst of cell.instances) this.drawInstance(target, inst, layerView, elapsed, 0, 1, null, outline);
+          if (alpha < 1) {
+            const prev = target.globalAlpha;
+            target.globalAlpha = prev * alpha;
+            this.paintOutline(target, silhouetteRings(cell.art), outline);
+            target.globalAlpha = prev;
+          } else {
+            this.paintOutline(target, silhouetteRings(cell.art), outline);
+          }
+          this.drawArt(target, cell.art, layerZoom, alpha);
+          for (const inst of cell.instances) this.drawInstance(target, inst, layerView, elapsed, 0, alpha, null, outline);
+        };
+        if (dimSiblings) {
+          for (const cell of layer.cells) {
+            if (cell !== playheadCell) drawCell(cell, 0.55);
+          }
+          if (playheadCell) drawCell(playheadCell, 1);
+        } else {
+          for (const cell of layer.cells) drawCell(cell, 1);
         }
+        const playheadFrame = playheadCell?.frame ?? null;
         for (const p of this.shownSelection()) {
           if (p.layerId !== id) continue;
+          const partAlpha = dimSiblings && p.cellFrame !== playheadFrame ? 0.72 : 1;
           if (!tileClip) {
             const m = mulAffine(layerView, p.xf);
             target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-            this.paintOutline(target, silhouetteRings(p.base), outline);
-            this.drawArt(target, p.base, layerZoom, 1);
-            for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1, null, outline);
+            if (partAlpha < 1) {
+              const prev = target.globalAlpha;
+              target.globalAlpha = prev * partAlpha;
+              this.paintOutline(target, silhouetteRings(p.base), outline);
+              target.globalAlpha = prev;
+            } else {
+              this.paintOutline(target, silhouetteRings(p.base), outline);
+            }
+            this.drawArt(target, p.base, layerZoom, partAlpha);
+            for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, partAlpha, null, outline);
             continue;
           }
           const b = this.partBounds(p, elapsed);
@@ -1916,8 +2126,8 @@ export class StageRenderer {
               const m = mulAffine(layerView, mulAffine(fold, p.xf));
               target.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
               this.paintOutline(target, silhouetteRings(p.base), outline);
-              this.drawArt(target, p.base, layerZoom, 1);
-              for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, 1, null, outline);
+              this.drawArt(target, p.base, layerZoom, partAlpha);
+              for (const inst of p.instances) this.drawInstance(target, inst, m, elapsed, 0, partAlpha, null, outline);
             }
           }
         }
@@ -2066,8 +2276,9 @@ export class StageRenderer {
       if (hasInstances) contentKey += `@e${playbackStamp(elapsed)}@se${this.symbolEpoch}`;
     }
 
+    const emfKey = this.isEmfLayer(layer.id) ? `emf:${this.emfPlayheadFrame ?? "n"}` : "";
     const timeKey = `${usesTime ? time : ""}|${usesFrame ? frame : ""}`;
-    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|${timeKey}|${contentKey}|${passKey}|ol${outlineCacheKey(layer.fx)}`;
+    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|${timeKey}|${emfKey}|${contentKey}|${passKey}|ol${outlineCacheKey(layer.fx)}`;
   }
 
   private drawCachedLayerWithFx(
@@ -2262,12 +2473,45 @@ export class StageRenderer {
 
   /** Draw selectable layers (bottom → top) for raster fill analysis. */
   drawFillScope(ctx: CanvasRenderingContext2D, view: Affine, scope: SelectLayerScope): void {
+    this.drawFillScopeInternal(ctx, view, scope, null);
+  }
+
+  /**
+   * Draw selectable layers isolated to a single frame for per-cell EMF raster
+   * fill: each layer renders only its cell covering `atFrame` (or its normal cell).
+   */
+  drawCellFillScope(
+    ctx: CanvasRenderingContext2D,
+    view: Affine,
+    scope: SelectLayerScope,
+    atFrame: number | null,
+  ): void {
+    this.drawFillScopeInternal(ctx, view, scope, atFrame);
+  }
+
+  private drawFillScopeInternal(
+    ctx: CanvasRenderingContext2D,
+    view: Affine,
+    scope: SelectLayerScope,
+    atFrame: number | null,
+  ): void {
     const layers = this.selectableLayersTopFirst(scope, this.selectableFilter).reverse();
     const zoom = Math.hypot(view[0], view[1]) || 1;
+    const cellForFrame = (layer: StageLayer): Cell[] => {
+      if (atFrame == null) return layer.cells;
+      if (layer.cells.length === 1 && layer.cells[0]!.frame == null) return layer.cells;
+      let best: Cell | null = null;
+      for (const c of layer.cells) {
+        if (c.frame != null && c.frame <= atFrame && (!best || (best.frame ?? -1) < c.frame)) {
+          best = c;
+        }
+      }
+      return best ? [best] : [];
+    };
     const paintLayers = (layerView: Affine) => {
       for (const layer of layers) {
         ctx.setTransform(layerView[0], layerView[1], layerView[2], layerView[3], layerView[4], layerView[5]);
-        for (const cell of layer.cells) {
+        for (const cell of cellForFrame(layer)) {
           this.drawArt(ctx, cell.art, zoom, 1);
           for (const inst of cell.instances) {
             this.drawInstance(ctx, inst, layerView, this.getLayerPlayback(layer.id), 0, 1);

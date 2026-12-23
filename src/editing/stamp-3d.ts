@@ -673,9 +673,20 @@ export class Stamp3dController {
       if (traced.length === 0) return false;
 
       let painted = false;
-      for (const item of traced) {
-        if (this.renderer.paint(item.rings, item.fill, PaintMode.Over)) {
-          painted = true;
+      if (this.renderer.isEmfActive()) {
+        const cells = this.renderer.editableCells("active");
+        for (const { layerId, cell } of cells) {
+          for (const item of traced) {
+            if (this.renderer.paintCell(layerId, cell.frame, item.rings, item.fill, PaintMode.Over)) {
+              painted = true;
+            }
+          }
+        }
+      } else {
+        for (const item of traced) {
+          if (this.renderer.paint(item.rings, item.fill, PaintMode.Over)) {
+            painted = true;
+          }
         }
       }
 

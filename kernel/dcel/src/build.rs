@@ -727,6 +727,13 @@ fn final_fill(ov: Overlay, under: u32, top: u32, wind: [i8; 2]) -> u32 {
                         under
                     }
                 }
+                Mode::InsideAny => {
+                    if inside && under != EMPTY {
+                        fill
+                    } else {
+                        under
+                    }
+                }
             }
         }
         Overlay::Stamp => {

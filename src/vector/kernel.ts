@@ -21,6 +21,7 @@ export const PaintMode = {
   Erase: 1,
   Inside: 2,
   Behind: 3,
+  InsideAny: 4,
 } as const;
 export type PaintMode = (typeof PaintMode)[keyof typeof PaintMode];
 

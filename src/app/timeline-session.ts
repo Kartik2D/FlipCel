@@ -87,6 +87,7 @@ export interface TimelineSessionDeps {
   closeFunctionsPanelHidden: () => void;
   closeSettingsPanel: () => void;
   closeFilePanel: () => void;
+  clearOffset?: () => void;
   audioPlayback: AudioPlayback;
 }
 
@@ -666,6 +667,7 @@ export class TimelineSession {
     await this.commitLiveEdits();
     selectionController.clearSelection();
     directSelectController.clearSelection();
+    this.deps.clearOffset?.();
 
     if (!enabled) {
       documentManager.setEditMultipleFrames(false);
@@ -704,6 +706,7 @@ export class TimelineSession {
       // Confirm pending transforms, then drop selection UI for clean playback.
       selectionController.confirmAndClearSelection();
       directSelectController.confirmAndClearSelection();
+      this.deps.clearOffset?.();
       this.deps.magicMoveController.deactivate();
       this.deps.magicMorphController.deactivate();
       await this.commitLiveEdits();

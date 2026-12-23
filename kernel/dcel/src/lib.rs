@@ -48,6 +48,8 @@ pub enum Mode {
     Inside(u32),
     /// Only the empty parts of the region change.
     Behind,
+    /// Only non-empty (already painted) parts of the region change.
+    InsideAny,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

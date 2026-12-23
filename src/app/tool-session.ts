@@ -6,7 +6,6 @@
 import type { Camera } from "../render/camera";
 import type { FeedbackLayer } from "../render/feedback-layer";
 import type { ChromeLayer } from "../render/chrome-layer";
-import { scheduler, Surface } from "../render/frame-scheduler";
 import type { StageRenderer } from "../render/stage-renderer";
 import type { PixelCanvas } from "../tools/pixel-canvas";
 import type { Tracer } from "../tracing/potrace-tracer";
@@ -15,7 +14,6 @@ import type { DirectSelectController } from "../editing/direct-select";
 import type { CreatePointsController } from "../editing/create-points";
 import type { ArtisticTextController } from "../editing/artistic-text";
 import type { Stamp3dController } from "../editing/stamp-3d";
-import type { MagnetController } from "../editing/magnet";
 import type { MagicMoveController } from "../editing/magic-move";
 import type { MagicMorphController } from "../editing/magic-morph";
 import type { HistoryManager } from "../document/history";
@@ -46,7 +44,6 @@ import {
   quickShapeShapesEnabledStore,
   quickShapeHoldMsStore,
   paintSizeScale,
-  getActiveTileRect,
 } from "../state/index";
 import {
   hitTestSymmetryHandle,
@@ -59,27 +56,8 @@ import { buildPrimitiveShape, isShapeKind } from "../tools/shape";
 import { fillAt } from "../editing/fill-region";
 import { fitNativeQuadratics, simplifyRings } from "../editing/direct-select/fit-curve";
 import { commitPaint, pixelToWorldAffine, tracedSvgToWorldRings, viewportToWorldAffine, worldRings } from "../vector/paint";
-import { MarqueeTracker } from "../editing/marquee";
-import {
-  BoolOp,
-  polygonRing,
-  regionOpRings,
-  ringBounds,
-  ringsToPath2D,
-  transformRing,
-  translation,
-  type Bounds,
-  type Px,
-  type Ring,
-} from "../vector/kernel";
-import { wrapPointToTile, wrapRingsToTile } from "../geometry/tiling";
-import {
-  offsetBand,
-  offsetDragDistance,
-  offsetOutsideRings,
-  prepareOffset,
-  type OffsetShape,
-} from "../geometry/offset";
+import { OffsetController } from "../editing/offset";
+import type { Px } from "../vector/kernel";
 
 interface PixelQuickShapeState {
   tool: "brush" | "lasso";
@@ -105,7 +83,6 @@ export interface ToolSessionDeps {
   createPointsController: CreatePointsController;
   artisticTextController: ArtisticTextController;
   stamp3dController: Stamp3dController;
-  magnetController: MagnetController;
   magicMoveController: MagicMoveController;
   magicMorphController: MagicMorphController;
   renderer: StageRenderer;
@@ -141,21 +118,27 @@ export class ToolSession {
   /** Prevent overlapping paint-bucket operations from stacked clicks. */
   private fillBusy = false;
   private shapeSnapGuides: SnapGuide[] = [];
-  /** Silhouette captured by the offset lasso, then dragged to set distance. */
-  private offsetShape: OffsetShape | null = null;
-  private offsetMarquee = new MarqueeTracker();
-  private offsetStartVp: Px | null = null;
-  private offsetLayerRegions: Array<{ rings: Ring[]; bounds: Bounds }> = [];
-  private offsetRings: Ring[] | null = null;
-  private offsetBehind = false;
-  /** World shift from the tile under the cursor back to the canonical tile. */
-  private offsetTileShift: Px = { x: 0, y: 0 };
-  private offsetKey = "";
-  private offsetRafId: number | null = null;
-  private offsetPendingVp: Px | null = null;
+  private offsetController: OffsetController;
 
   constructor(deps: ToolSessionDeps) {
     this.deps = deps;
+    this.offsetController = new OffsetController(
+      deps.renderer,
+      deps.camera,
+      deps.chromeLayer,
+      deps.feedbackLayer,
+    );
+    this.offsetController.setSnapshotCallback(() => deps.historyManager.snapshot());
+  }
+
+  /** Clear any captured offset silhouette / live preview. */
+  clearOffset(): void {
+    this.offsetController.clear();
+  }
+
+  /** Paint the offset lasso or captured per-cell outlines onto ChromeLayer. */
+  paintOffsetChrome(): void {
+    this.offsetController.paintUI();
   }
 
   private async commitTracedPixelCanvas(
@@ -370,7 +353,7 @@ export class ToolSession {
       setSymmetryGestureSource(worldPoint.x, worldPoint.y, symmetry);
     }
 
-    // Select/magnet manipulate live Paper items, which the frame loader
+    // Select tools manipulate live stage items, which the frame loader
     // replaces on every playhead move — those still stop playback. Pixel
     // tools (brush/lasso/shapes) draw on their own canvas and commit
     // atomically on release, so they can run while the animation plays
@@ -382,7 +365,6 @@ export class ToolSession {
         tool === "create-points" ||
         tool === "artistic-text" ||
         tool === "stamp-3d" ||
-        tool === "magnet" ||
         tool === "magic-move" ||
         tool === "magic-morph" ||
         tool === "fill" ||
@@ -415,21 +397,13 @@ export class ToolSession {
     }
 
     if (tool === "create-points") {
-      const layerState = layerStore.get();
-      const activeLayer = layerState.layers.find(
-        (l) => l.id === layerState.activeLayerId,
-      );
-      if (!activeLayer || !isLayerDrawable(activeLayer)) return;
+      if (!this.canDrawInCurrentContext()) return;
       deps.createPointsController.handleStart(point);
       return;
     }
 
     if (tool === "artistic-text") {
-      const layerState = layerStore.get();
-      const activeLayer = layerState.layers.find(
-        (l) => l.id === layerState.activeLayerId,
-      );
-      if (!activeLayer || !isLayerDrawable(activeLayer)) return;
+      if (!this.canDrawInCurrentContext()) return;
       deps.artisticTextController.handleStart(point);
       return;
     }
@@ -466,19 +440,8 @@ export class ToolSession {
       deps.magicMorphController.deactivate();
     }
 
-    // Locked layers accept no drawing / magnet edits.
-    const layerState = layerStore.get();
-    const activeLayer = layerState.layers.find(
-      (l) => l.id === layerState.activeLayerId,
-    );
-    if (!activeLayer || !isLayerDrawable(activeLayer)) return;
-
-    if (tool === "magnet") {
-      deps.magnetController.handleStart(point);
-      deps.feedbackLayer.setDrawingState(true);
-      deps.feedbackLayer.setCursor(point);
-      return;
-    }
+    // Locked layers accept no drawing edits (in EMF, any unlocked EMF layer suffices).
+    if (!this.canDrawInCurrentContext()) return;
 
     if (tool === "eyedropper") {
       deps.pickColorAt(point);
@@ -491,14 +454,15 @@ export class ToolSession {
     }
 
     if (tool === "offset") {
-      this.beginOffset(point);
+      this.offsetController.handleStart(point);
       return;
     }
 
     if (tool === "brush" || tool === "lasso" || tool === "shape") {
       if (getEffectiveMode(tool) === "inside") {
-        const hit = deps.renderer.hitTest(worldPoint, "active");
-        this.insideClipForStroke = hit && hit.kind === "face" ? worldPoint : null;
+        // Pass worldPoint directly so each target cell resolves its own clip face
+        // (and falls back to paint-behind when empty at that point).
+        this.insideClipForStroke = worldPoint;
       } else {
         this.insideClipForStroke = undefined;
       }
@@ -579,11 +543,6 @@ export class ToolSession {
       return;
     }
 
-    if (tool === "magnet") {
-      deps.magnetController.handleMove(point);
-      return;
-    }
-
     if (tool === "eyedropper") {
       deps.pickColorAt(point);
       return;
@@ -592,7 +551,7 @@ export class ToolSession {
     if (tool === "fill") return;
 
     if (tool === "offset") {
-      this.moveOffset(point);
+      this.offsetController.handleMove(point);
       return;
     }
 
@@ -693,16 +652,10 @@ export class ToolSession {
       return;
     }
 
-    if (tool === "magnet") {
-      deps.magnetController.handleEnd();
-      deps.feedbackLayer.setDrawingState(false);
-      return;
-    }
-
     if (tool === "eyedropper" || tool === "fill") return;
 
     if (tool === "offset") {
-      this.endOffset();
+      this.offsetController.handleEnd();
       return;
     }
 
@@ -825,16 +778,10 @@ export class ToolSession {
       return;
     }
 
-    if (tool === "magnet") {
-      deps.magnetController.handleCancel();
-      deps.feedbackLayer.setDrawingState(false);
-      return;
-    }
-
     if (tool === "eyedropper" || tool === "fill") return;
 
     if (tool === "offset") {
-      this.clearOffset();
+      this.offsetController.handleCancel();
       return;
     }
 
@@ -848,214 +795,15 @@ export class ToolSession {
     deps.pixelCanvasManager.clear();
   }
 
-  private beginOffset(point: Point): void {
-    const vp = pixelToViewport(point, this.deps.getConfig());
-    if (this.offsetShape) {
-      this.offsetStartVp = { x: vp.x, y: vp.y };
-      this.offsetRings = null;
-      this.offsetKey = "";
-      this.deps.feedbackLayer.setDrawingState(true);
-      return;
+  private canDrawInCurrentContext(): boolean {
+    if (this.deps.renderer.isEmfActive()) {
+      return this.deps.renderer.editableCells("all").length > 0;
     }
-    this.clearOffset();
-    this.offsetMarquee.start(vp);
-    scheduler.invalidate(Surface.CHROME);
-  }
-
-  private moveOffset(point: Point): void {
-    const vp = pixelToViewport(point, this.deps.getConfig());
-    if (this.offsetMarquee.isTracking()) {
-      this.offsetMarquee.update(vp, "lasso");
-      scheduler.invalidate(Surface.CHROME);
-      return;
-    }
-    if (!this.offsetShape || !this.offsetStartVp) return;
-    this.offsetPendingVp = vp;
-    if (this.offsetRafId !== null) return;
-    this.offsetRafId = requestAnimationFrame(() => {
-      this.offsetRafId = null;
-      const pending = this.offsetPendingVp;
-      this.offsetPendingVp = null;
-      if (pending) this.applyOffsetPreview(pending);
-    });
-  }
-
-  private applyOffsetPreview(vp: Px): void {
-    const shape = this.offsetShape;
-    const startVp = this.offsetStartVp;
-    if (!shape || !startVp) return;
-    const zoom = this.deps.camera.zoom || 1;
-    const signed = offsetDragDistance(vp.x - startVp.x, zoom);
-    const outsideOnly = toolSettingsStore.get().offset.outsideOnly === true;
-    const effective = outsideOnly ? Math.max(0, signed) : signed;
-    const key = `${outsideOnly ? 1 : 0}:${Math.round(effective * zoom)}`;
-    if (key === this.offsetKey) return;
-    this.offsetKey = key;
-    const distance = Math.abs(effective);
-    const rings =
-      distance === 0
-        ? []
-        : outsideOnly
-          ? offsetOutsideRings(shape, distance)
-          : offsetBand(shape, distance, effective < 0);
-    this.offsetRings = rings.length ? rings : null;
-    this.offsetBehind = outsideOnly;
-    let previewRings = this.offsetRings;
-    if (previewRings && outsideOnly) {
-      const b = ringBounds(previewRings);
-      if (b) {
-        const occluders: Ring[] = [];
-        for (const r of this.offsetLayerRegions) {
-          if (boundsOverlap(b, r.bounds)) occluders.push(...r.rings);
-        }
-        if (occluders.length > 0) {
-          const clipped = regionOpRings(previewRings, occluders, BoolOp.Subtract);
-          previewRings = clipped.length ? clipped : null;
-        }
-      }
-    }
-    const shift = this.offsetTileShift;
-    const shown =
-      previewRings && (shift.x !== 0 || shift.y !== 0)
-        ? previewRings.map((r) => transformRing(r, translation(shift.x, shift.y)))
-        : previewRings;
-    this.deps.feedbackLayer.setOffsetPreview(
-      shown ? ringsToPath2D(shown) : null,
-      colorStore.get(),
+    const layerState = layerStore.get();
+    const activeLayer = layerState.layers.find(
+      (l) => l.id === layerState.activeLayerId,
     );
-  }
-
-  private endOffset(): void {
-    if (this.offsetRafId !== null) {
-      cancelAnimationFrame(this.offsetRafId);
-      this.offsetRafId = null;
-    }
-    if (this.offsetPendingVp) {
-      const pending = this.offsetPendingVp;
-      this.offsetPendingVp = null;
-      this.applyOffsetPreview(pending);
-    }
-    if (this.offsetMarquee.isTracking()) {
-      this.commitLasso();
-      return;
-    }
-    const rings = this.offsetRings;
-    const behind = this.offsetBehind;
-    if (!rings || rings.length === 0) {
-      this.offsetStartVp = null;
-      this.offsetRings = null;
-      this.offsetKey = "";
-      this.deps.feedbackLayer.setOffsetPreview(null);
-      this.deps.feedbackLayer.setDrawingState(false);
-      return;
-    }
-    this.clearOffset();
-    const changed = commitPaint(
-      this.deps.renderer,
-      rings,
-      behind ? "behind" : "add",
-      colorStore.get(),
-      null,
-    );
-    if (changed) this.deps.historyManager.snapshot();
-  }
-
-  /** Live lasso while drawing; the captured mesh outline after release. */
-  paintOffsetChrome(): void {
-    if (this.offsetMarquee.isTracking()) {
-      const points = this.offsetMarquee.getLassoPoints();
-      if (points.length >= 2) this.deps.chromeLayer.drawLassoPreview(points);
-      return;
-    }
-    const rings = this.offsetShape?.rings;
-    if (!rings || rings.length === 0) return;
-    const shift = this.offsetTileShift;
-    const shown =
-      shift.x !== 0 || shift.y !== 0
-        ? rings.map((ring) => transformRing(ring, translation(shift.x, shift.y)))
-        : rings;
-    const path = new Path2D();
-    path.addPath(ringsToPath2D(shown), new DOMMatrix(this.deps.camera.getTransformMatrix()));
-    const ctx = this.deps.chromeLayer.getContext();
-    ctx.save();
-    ctx.lineJoin = "round";
-    for (const pass of [
-      { style: "rgba(0, 0, 0, 0.45)", width: 5 },
-      { style: "#ffffff", width: 3.5 },
-      { style: "#000000", width: 1.5 },
-    ]) {
-      ctx.setLineDash([6, 5]);
-      ctx.strokeStyle = pass.style;
-      ctx.lineWidth = pass.width;
-      ctx.stroke(path);
-    }
-    ctx.restore();
-  }
-
-  private commitLasso(): void {
-    const points = this.offsetMarquee.getLassoPoints().map((p) => ({ x: p.x, y: p.y }));
-    const active = this.offsetMarquee.hasActiveMarquee("lasso");
-    this.offsetMarquee.reset();
-    if (!active || points.length < 3) {
-      scheduler.invalidate(Surface.CHROME);
-      return;
-    }
-    const world = points.map((p) => this.deps.camera.screenToWorld(p.x, p.y));
-    const ring = polygonRing(world);
-    const art = this.deps.renderer.activeArt();
-    if (!ring || !art) {
-      scheduler.invalidate(Surface.CHROME);
-      return;
-    }
-    const tile = getActiveTileRect();
-    const split = tile ? wrapRingsToTile([ring], tile) : [ring];
-    if (split.length === 0) {
-      scheduler.invalidate(Surface.CHROME);
-      return;
-    }
-    const copy = art.clone();
-    let raw: Ring[] = [];
-    try {
-      const lifted = copy.splitOff(split);
-      try {
-        raw = lifted.regions().flatMap((region) => region.rings);
-      } finally {
-        lifted.free();
-      }
-    } finally {
-      copy.free();
-    }
-    const united = raw.length === 0 ? [] : regionOpRings(raw, [], BoolOp.Union);
-    if (united.length === 0) {
-      scheduler.invalidate(Surface.CHROME);
-      return;
-    }
-    this.offsetShape = prepareOffset(united);
-    this.offsetLayerRegions = [];
-    for (const region of art.regions()) {
-      const bounds = ringBounds(region.rings);
-      if (bounds) this.offsetLayerRegions.push({ rings: region.rings, bounds });
-    }
-    if (tile) {
-      const anchor = world[Math.floor(world.length / 2)]!;
-      const wrapped = wrapPointToTile(anchor, tile);
-      this.offsetTileShift = { x: wrapped.kx * tile.width, y: wrapped.ky * tile.height };
-    }
-    scheduler.invalidate(Surface.CHROME);
-  }
-
-  private clearOffset(): void {
-    this.offsetShape = null;
-    this.offsetMarquee.reset();
-    this.offsetStartVp = null;
-    this.offsetLayerRegions = [];
-    this.offsetRings = null;
-    this.offsetBehind = false;
-    this.offsetKey = "";
-    this.offsetTileShift = { x: 0, y: 0 };
-    this.deps.feedbackLayer.setOffsetPreview(null);
-    this.deps.feedbackLayer.setDrawingState(false);
-    scheduler.invalidate(Surface.CHROME);
+    return !!activeLayer && isLayerDrawable(activeLayer);
   }
 
   private snapShapePixel(point: Point): Point {
@@ -1077,15 +825,6 @@ export class ToolSession {
     this.shapeSnapGuides = [];
     setSnapGuides([]);
   }
-}
-
-function boundsOverlap(a: Bounds, b: Bounds): boolean {
-  return (
-    a.x <= b.x + b.width &&
-    a.x + a.width >= b.x &&
-    a.y <= b.y + b.height &&
-    a.y + a.height >= b.y
-  );
 }
 
 /** Screen-pixel simplify amount for `tool`, converted into world px. 0 skips the refit. */

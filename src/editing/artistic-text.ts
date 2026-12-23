@@ -254,9 +254,7 @@ export class ArtisticTextController {
     this.text = "";
 
     if (this.paintMode() === "inside") {
-      const w = this.camera.screenToWorld(screen.x, screen.y);
-      const hit = this.renderer.hitTest(w, "active");
-      this.insideClip = hit && hit.kind === "face" ? w : null;
+      this.insideClip = this.camera.screenToWorld(screen.x, screen.y);
     } else {
       this.insideClip = undefined;
     }

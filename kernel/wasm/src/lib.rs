@@ -72,6 +72,7 @@ fn mode_of(mode: u32, target: u32) -> Mode {
         1 => Mode::Erase,
         2 => Mode::Inside(target),
         3 => Mode::Behind,
+        4 => Mode::InsideAny,
         _ => Mode::Over,
     }
 }

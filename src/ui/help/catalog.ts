@@ -23,7 +23,6 @@ export type HelpId =
   | "tool.create-points"
   | "tool.artistic-text"
   | "tool.stamp-3d"
-  | "tool.magnet"
   | "tool.magic-move"
   | "tool.magic-morph"
   | "tool.pan"
@@ -129,12 +128,6 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
     id: "tool.stamp-3d",
     title: "3D Stamp",
     body: "Import .glb models and pose them live in a 3D viewport box. Drag inside to orbit (Shift pan, Alt zoom, wheel zoom, Shift+wheel FOV), drag handles to resize/rotate like a symbol, and press Enter or Stamp to bake into vector fills.",
-    section: "Tools",
-  },
-  "tool.magnet": {
-    id: "tool.magnet",
-    title: "Magnet",
-    body: "Nudge things so they snap into place.",
     section: "Tools",
   },
   "tool.magic-move": {

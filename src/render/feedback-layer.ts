@@ -46,7 +46,6 @@ export class FeedbackLayer {
   private maxBrushSize = 12; // Default max brush size in pixel canvas units
   private brushTip: BrushTip = "circle";
   private brushTipAngle = 0;
-  private magnetSize = 120; // Magnet brush diameter in viewport/screen pixels
   /** Offset-tool preview, in world px. */
   private offsetPreview: Path2D | null = null;
   private offsetPreviewColor = "#037ffc";
@@ -133,12 +132,6 @@ export class FeedbackLayer {
     this.invalidate();
   }
 
-  /** Set magnet brush diameter in viewport/screen pixels. */
-  setMagnetSize(size: number) {
-    this.magnetSize = size;
-    this.invalidate();
-  }
-
   setViewOverlayPrefs(prefs: ViewOverlaySettings) {
     this.gridEnabled = prefs.gridEnabled;
     this.gridSpacing = prefs.gridSpacing;
@@ -216,7 +209,7 @@ export class FeedbackLayer {
   }
 
   private showsCursorRing(): boolean {
-    return this.shouldShowBrushSizeRing() || this.shouldShowMagnetRing();
+    return this.shouldShowBrushSizeRing();
   }
 
   private shouldShowBrushSizeRing(): boolean {
@@ -225,12 +218,6 @@ export class FeedbackLayer {
     // On mobile, only show while actively drawing
     if (this.isMobile) return this.isDrawing;
 
-    return true;
-  }
-
-  private shouldShowMagnetRing(): boolean {
-    if (!this.brushSizeIndicatorEnabled || this.activeTool !== "magnet") return false;
-    if (this.isMobile) return this.isDrawing;
     return true;
   }
 
@@ -677,33 +664,6 @@ export class FeedbackLayer {
         this.brushTip,
         this.brushTipAngle,
       );
-    }
-
-    // Magnet brush ring (falloff radius in viewport pixels)
-    if (this.currentCursor && this.shouldShowMagnetRing()) {
-      const viewportX =
-        (this.currentCursor.x / this.config.pixelWidth) *
-        this.config.viewportWidth;
-      const viewportY =
-        (this.currentCursor.y / this.config.pixelHeight) *
-        this.config.viewportHeight;
-
-      const radius = this.magnetSize / 2;
-
-      ctx.save();
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(viewportX, viewportY, radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.55)";
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.arc(viewportX, viewportY, radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
     }
   }
 }

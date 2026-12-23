@@ -512,8 +512,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private lastSelectionTapTime: number | null = null;
   /** Selected frame range across one or more layer rows (inclusive). */
   @state() private frameSelection: LayersFrameSelection | null = null;
-  /** When on (default), selecting a frame range enters Edit Multiple Frames. */
-  @state() private emfPreferred = false;
   /** Whether the range actions popover is visible (highlight can persist without it). */
   @state() private frameActionsOpen = false;
   /** Overshoot pop on the range highlight after a touch long-press. */
@@ -637,6 +635,9 @@ export class FlipCelLayersPanel extends FloatingPanel {
       ? sel.anchorLayerId
       : layerIds[0]!;
     this.frameSelection = { ...sel, layerIds, anchorLayerId };
+    if (this.timeline.value.editMultipleFrames) {
+      this.syncEmfToSelection();
+    }
   }
 
   private layerRowPitch(): number {
@@ -1122,7 +1123,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
       anchorLayerId,
     };
     this.frameActionsOpen = true;
-    this.maybeEnterEmfForSelection();
+    this.syncEmfToSelection();
   }
 
   private layerKindOf(layerId: string): LayerKind | undefined {
@@ -1271,22 +1272,46 @@ export class FlipCelLayersPanel extends FloatingPanel {
     </span>`;
   }
 
-  private onEmfPreferredToggle() {
-    this.emfPreferred = !this.emfPreferred;
-    const sel = this.frameSelection;
-    if (this.emfPreferred) {
-      if (sel) {
-        this.emit("frames-edit-multiple", {
-          ...layerActionDetail(sel),
-          enabled: true,
-        });
-      }
-    } else if (this.timeline.value.editMultipleFrames) {
+  private onEmfToggle() {
+    if (this.timeline.value.editMultipleFrames) {
+      const sel = this.frameSelection;
       this.emit("frames-edit-multiple", {
         ...(sel ? layerActionDetail(sel) : { start: 0, end: 0 }),
         enabled: false,
       });
+      return;
     }
+
+    let sel = this.frameSelection;
+    if (!sel) {
+      const { layers, activeLayerId } = this.layers.value;
+      const vectorIds = layers
+        .filter((l) => l.kind === "regular" && !l.locked && l.visible)
+        .reverse()
+        .map((l) => l.id);
+      if (vectorIds.length === 0) return;
+      const layerIds =
+        activeLayerId && vectorIds.includes(activeLayerId)
+          ? [activeLayerId]
+          : vectorIds;
+      const duration = Math.max(1, this.timeline.value.duration);
+      const cur = clampFrameToDuration(this.timeline.value.currentFrame, duration);
+      const start = duration <= 8 ? 0 : Math.max(0, cur - 2);
+      const end = duration <= 8 ? duration - 1 : Math.min(duration - 1, cur + 2);
+      sel = {
+        layerIds,
+        anchorLayerId: layerIds[0]!,
+        start,
+        end,
+      };
+      this.frameSelection = sel;
+      this.frameActionsOpen = false;
+    }
+
+    this.emit("frames-edit-multiple", {
+      ...layerActionDetail(sel),
+      enabled: true,
+    });
   }
 
   /** Current timeline frame-range selection, if any. */
@@ -1302,14 +1327,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
     return sel;
   }
 
-  /** Whether the EMF preference toggle is on (auto-enter on range select). */
-  isEmfPreferred(): boolean {
-    return this.emfPreferred;
-  }
-
-  private maybeEnterEmfForSelection() {
+  /** Keep an active EMF session synced to the current cross-layer frame selection. */
+  private syncEmfToSelection() {
+    if (!this.timeline.value.editMultipleFrames) return;
     const sel = this.frameSelection;
-    if (!sel || !this.emfPreferred) return;
+    if (!sel) {
+      this.emit("frames-edit-multiple", { start: 0, end: 0, enabled: false });
+      return;
+    }
     this.emit("frames-edit-multiple", {
       ...layerActionDetail(sel),
       enabled: true,
@@ -2032,16 +2057,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   private beginCellSelectionFromHold(drag: NonNullable<typeof this.cellDrag>) {
     // Long-press armed: start a one-frame selection the user can drag-expand.
-    if (
-      this.timeline.value.editMultipleFrames &&
-      this.frameSelection &&
-      !drag.additive
-    ) {
-      this.emit("frames-edit-multiple", {
-        ...layerActionDetail(this.frameSelection),
-        enabled: false,
-      });
-    }
     this.frameActionsOpen = false;
     drag.mode = "select";
     this.touchPan = null;
@@ -2150,16 +2165,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
       if (dx < thresholdX && dy < thresholdY) return;
       this.clearCellLongPress();
       drag.mode = "select";
-      if (
-        this.timeline.value.editMultipleFrames &&
-        this.frameSelection &&
-        !drag.additive
-      ) {
-        this.emit("frames-edit-multiple", {
-          ...layerActionDetail(this.frameSelection),
-          enabled: false,
-        });
-      }
       this.frameActionsOpen = false;
       // Seed a one-frame selection so expand has an anchor.
       if (drag.additive && this.frameSelection) {
@@ -2185,17 +2190,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
       const thresholdY = this.layerRowPitch() * 0.6;
       if (dx < thresholdX && dy < thresholdY) return;
       drag.mode = "select";
-      // Replacing the range dismisses EMF; a fresh selection gets a new popup.
-      if (
-        this.timeline.value.editMultipleFrames &&
-        this.frameSelection &&
-        !drag.additive
-      ) {
-        this.emit("frames-edit-multiple", {
-          ...layerActionDetail(this.frameSelection),
-          enabled: false,
-        });
-      }
       this.frameActionsOpen = false;
       if (drag.additive && this.frameSelection) {
         this.selectionExpandBase = {
@@ -2330,15 +2324,9 @@ export class FlipCelLayersPanel extends FloatingPanel {
           layerId: drag.layerId,
           navigateOnly: true,
         });
-        this.maybeEnterEmfForSelection();
+        this.syncEmfToSelection();
       } else {
-        // Clicking a frame selects it immediately (click-and-drag selects a range).
-        if (this.timeline.value.editMultipleFrames && this.frameSelection) {
-          this.emit("frames-edit-multiple", {
-            ...layerActionDetail(this.frameSelection),
-            enabled: false,
-          });
-        }
+        // Clicking a frame selects it; EMF (a persistent mode) follows the new selection.
         this.frameSelection = {
           start: drag.anchor,
           end: drag.anchor,
@@ -2353,7 +2341,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
           layerId: drag.layerId,
           navigateOnly: true,
         });
-        this.maybeEnterEmfForSelection();
+        this.syncEmfToSelection();
       }
     } else if (drag.mode === "select") {
       this.selectionExpandBase = null;
@@ -2375,7 +2363,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
           layerId: activateId,
           navigateOnly: true,
         });
-        this.maybeEnterEmfForSelection();
+        this.syncEmfToSelection();
       }
     }
 
@@ -3512,10 +3500,10 @@ export class FlipCelLayersPanel extends FloatingPanel {
           data-help="timeline.auto-hold"
           aria-label="Auto hold: keep the last drawing going"
           @click=${() => autoHoldStore.set(!autoHoldStore.get())}>AH</button>
-        <button type="button" class="tl-btn ${this.emfPreferred ? "on" : ""}"
+        <button type="button" class="tl-btn ${t.editMultipleFrames ? "on" : ""}"
           data-help="timeline.emf"
           aria-label="Edit multiple frames at once"
-          @click=${() => this.onEmfPreferredToggle()}>EMF</button>
+          @click=${() => this.onEmfToggle()}>EMF</button>
         ${this.renderTweenHeaderButton()}
         ${this.renderGotoHeaderButton()}
       </div>

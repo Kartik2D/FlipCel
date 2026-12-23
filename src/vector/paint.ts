@@ -52,11 +52,43 @@ export function withSymmetry(rings: Ring[]): Ring[] {
 }
 
 /**
- * Commit rings (world px) to the active layer.
+ * Commit rings (world px) to a specific `(layerId, cellFrame)` cell.
  * - add: paint over.
  * - subtract: erase.
- * - inside: clip to the face under `insideAt` (or paint behind when none).
+ * - inside: clip to the face under `insideAt` in that cell (or paint behind when none).
  * - behind: paint only into empty regions behind existing art.
+ */
+export function commitPaintToCell(
+  renderer: StageRenderer,
+  layerId: string,
+  cellFrame: number | null,
+  rings: Ring[],
+  mode: CommitPaintMode,
+  hex: string,
+  insideAt: Px | null,
+): boolean {
+  let expanded = withSymmetry(rings);
+  const tile = getActiveTileRect();
+  let clipAt = insideAt;
+  if (tile) {
+    expanded = wrapRingsToTile(expanded, tile);
+    clipAt = insideAt ? wrapPointToTile(insideAt, tile).wrapped : null;
+  }
+  if (expanded.length === 0) return false;
+  if (mode === "subtract") return renderer.eraseCell(layerId, cellFrame, expanded);
+  const fill = renderer.getPalette().fillFor(hex);
+  if (mode === "behind") return renderer.paintBehindCell(layerId, cellFrame, expanded, fill);
+  if (mode === "inside") {
+    if (!clipAt) return renderer.paintBehindCell(layerId, cellFrame, expanded, fill);
+    return renderer.paintInsideCell(layerId, cellFrame, expanded, fill, clipAt);
+  }
+  return renderer.paintCell(layerId, cellFrame, expanded, fill, PaintMode.Over);
+}
+
+/**
+ * Commit rings (world px) to the active layer — or, while Edit Multiple Frames
+ * is active, independently to every EMF frame cell of the active layer (all
+ * EMF layers when the active layer is outside the EMF selection).
  */
 export function commitPaint(
   renderer: StageRenderer,
@@ -65,6 +97,18 @@ export function commitPaint(
   hex: string,
   insideAt: Px | null,
 ): boolean {
+  if (renderer.isEmfActive()) {
+    const cells = renderer.editableCells("active");
+    if (cells.length > 0) {
+      let changed = false;
+      for (const { layerId, cell } of cells) {
+        if (commitPaintToCell(renderer, layerId, cell.frame, rings, mode, hex, insideAt)) {
+          changed = true;
+        }
+      }
+      return changed;
+    }
+  }
   let expanded = withSymmetry(rings);
   const tile = getActiveTileRect();
   let clipAt = insideAt;

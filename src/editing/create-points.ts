@@ -88,9 +88,7 @@ export class CreatePointsController {
     const world = this.placePoint(raw);
     if (this.points.length === 0 && this.paintMode() === "inside") {
       const vp = pixelToViewport(point, this.config);
-      const w = this.camera.screenToWorld(vp.x, vp.y);
-      const hit = this.renderer.hitTest(w, "active");
-      this.insideClip = hit && hit.kind === "face" ? w : null;
+      this.insideClip = this.camera.screenToWorld(vp.x, vp.y);
     }
 
     this.placing = { ...world, curvature: this.curvature() };
