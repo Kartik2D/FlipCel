@@ -53,6 +53,8 @@ export interface GlbImportOptions {
   lightElevationDeg: number;
   /** Multiplier applied to RGB for shadowed regions (default 0.6). */
   shadowDarkenFactor: number;
+  /** Optional custom camera override (used by 3D Stamp interactive viewport). */
+  customCamera?: ResolvedCamera;
 }
 
 export const DEFAULT_GLB_IMPORT_OPTIONS: GlbImportOptions = {
@@ -144,7 +146,7 @@ function mat4Multiply(a: ArrayLike<number>, b: ArrayLike<number>, out: Mat4 = ne
   return out;
 }
 
-function mat4Invert(a: ArrayLike<number>): Mat4 {
+export function mat4Invert(a: ArrayLike<number>): Mat4 {
   const out = new Float64Array(16);
   const a00 = a[0], a01 = a[1], a02 = a[2], a03 = a[3];
   const a10 = a[4], a11 = a[5], a12 = a[6], a13 = a[7];
@@ -227,7 +229,7 @@ function mat3NormalFromMat4(m: ArrayLike<number>): Float64Array {
 }
 
 /** Camera world matrix at eye looking at target (glTF: camera looks down -Z, +Y up). */
-function mat4CameraWorld(
+export function mat4CameraWorld(
   eye: readonly [number, number, number],
   target: readonly [number, number, number],
 ): Mat4 {
@@ -380,12 +382,12 @@ function sampleSampler(
   return isQuat ? quatNormalize(res as [number, number, number, number]) : res;
 }
 
-interface EvaluatedPose {
+export interface EvaluatedPose {
   worldMatrices: Mat4[];
   jointMatricesBySkin: Map<number, Mat4[]>;
 }
 
-function evaluateScenePose(
+export function evaluateScenePose(
   scene: GlbScene,
   animations: readonly GlbAnimation[],
   t: number,
@@ -467,7 +469,7 @@ function evaluateScenePose(
 // Camera & Light Resolution
 // ------------------------------------------------------------
 
-interface ResolvedCamera {
+export interface ResolvedCamera {
   type: "perspective" | "orthographic";
   worldMatrix: Mat4;
   viewMatrix: Mat4;
@@ -477,7 +479,65 @@ interface ResolvedCamera {
   ymag: number;
 }
 
-function computeAutoFrameCamera(
+export function computeSceneBounds(
+  scene: GlbScene,
+  animations: readonly GlbAnimation[] = [],
+  t = 0,
+): { center: [number, number, number]; radius: number } {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const pose = evaluateScenePose(scene, animations, t);
+  for (const node of scene.nodes) {
+    if (node.mesh === null) continue;
+    const mesh = scene.meshes[node.mesh];
+    if (!mesh) continue;
+    const world = pose.worldMatrices[node.index];
+    const skinMats = node.skin !== null ? pose.jointMatricesBySkin.get(node.skin) ?? null : null;
+    for (const prim of mesh.primitives) {
+      const pos = prim.positions;
+      const vCount = Math.floor(pos.length / 3);
+      const step = vCount > 2000 ? Math.floor(vCount / 500) : 1;
+      for (let v = 0; v < vCount; v += step) {
+        const px = pos[v * 3];
+        const py = pos[v * 3 + 1];
+        const pz = pos[v * 3 + 2];
+        let wx: number, wy: number, wz: number;
+        if (skinMats && prim.joints && prim.weights) {
+          wx = 0; wy = 0; wz = 0;
+          for (let k = 0; k < 4; k++) {
+            const w = prim.weights[v * 4 + k];
+            if (w === 0) continue;
+            const jm = skinMats[prim.joints[v * 4 + k]];
+            if (!jm) continue;
+            wx += w * (jm[0] * px + jm[4] * py + jm[8] * pz + jm[12]);
+            wy += w * (jm[1] * px + jm[5] * py + jm[9] * pz + jm[13]);
+            wz += w * (jm[2] * px + jm[6] * py + jm[10] * pz + jm[14]);
+          }
+        } else {
+          wx = world[0] * px + world[4] * py + world[8] * pz + world[12];
+          wy = world[1] * px + world[5] * py + world[9] * pz + world[13];
+          wz = world[2] * px + world[6] * py + world[10] * pz + world[14];
+        }
+        if (wx < minX) minX = wx;
+        if (wy < minY) minY = wy;
+        if (wz < minZ) minZ = wz;
+        if (wx > maxX) maxX = wx;
+        if (wy > maxY) maxY = wy;
+        if (wz > maxZ) maxZ = wz;
+      }
+    }
+  }
+  if (!Number.isFinite(minX)) {
+    return { center: [0, 0, 0], radius: 1 };
+  }
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+  const cz = (minZ + maxZ) * 0.5;
+  const radius = Math.max(0.05, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5);
+  return { center: [cx, cy, cz], radius };
+}
+
+export function computeAutoFrameCamera(
   scene: GlbScene,
   animations: readonly GlbAnimation[],
   tStart: number,
@@ -576,7 +636,7 @@ function computeAutoFrameCamera(
   };
 }
 
-function resolveEmbeddedCamera(
+export function resolveEmbeddedCamera(
   cam: GlbCamera,
   pose: EvaluatedPose,
 ): ResolvedCamera {
@@ -1226,10 +1286,13 @@ export function buildGlbFrames(
   const tEnd = (endFrame - 1) / fps;
 
   const useEmbeddedCamera =
-    options.cameraIndex >= 0 && options.cameraIndex < scene.cameras.length;
-  const autoCamera = useEmbeddedCamera
-    ? null
-    : computeAutoFrameCamera(scene, animations, tStart, tEnd, stageW, stageH);
+    !options.customCamera &&
+    options.cameraIndex >= 0 &&
+    options.cameraIndex < scene.cameras.length;
+  const autoCamera =
+    options.customCamera || useEmbeddedCamera
+      ? null
+      : computeAutoFrameCamera(scene, animations, tStart, tEnd, stageW, stageH);
 
   const colorAssigner = new GlbColorAssigner(
     scene,
@@ -1243,9 +1306,11 @@ export function buildGlbFrames(
   for (let fi = 0; fi < frameCount; fi++) {
     const t = animations.length > 0 ? (startFrame - 1 + fi) / fps : 0;
     const pose = evaluateScenePose(scene, animations, t);
-    const cam = useEmbeddedCamera
-      ? resolveEmbeddedCamera(scene.cameras[options.cameraIndex], pose)
-      : autoCamera!;
+    const cam = options.customCamera
+      ? options.customCamera
+      : useEmbeddedCamera
+        ? resolveEmbeddedCamera(scene.cameras[options.cameraIndex], pose)
+        : autoCamera!;
     const light = resolveLight(scene, pose, cam.worldMatrix, options);
 
     const view = cam.viewMatrix;

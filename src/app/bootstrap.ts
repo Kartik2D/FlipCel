@@ -32,6 +32,7 @@ import { SelectionController } from "../editing/object-select";
 import { DirectSelectController } from "../editing/direct-select";
 import { CreatePointsController } from "../editing/create-points";
 import { ArtisticTextController } from "../editing/artistic-text";
+import { Stamp3dController } from "../editing/stamp-3d";
 import { MagnetController } from "../editing/magnet";
 import { MagicMoveController } from "../editing/magic-move";
 import { MagicMorphController } from "../editing/magic-morph";
@@ -93,10 +94,10 @@ import type {
   FlipCelSymbolInstancePopup,
   FlipCelGodotExportPopup,
   FlipCelSvgExportPopup,
+  FlipCelGlbExportPopup,
   FlipCelImageImportPopup,
   FlipCelSvgImportPopup,
   FlipCelBlenderImportPopup,
-  FlipCelGlbImportPopup,
 } from "../ui/register";
 import "../ui/register"; // Register Lit components
 import {
@@ -140,6 +141,10 @@ import {
   exportDocumentSvg,
   type SvgExportOptions,
 } from "../export/svg-export";
+import {
+  exportDocumentGlb,
+  type GlbExportOptions,
+} from "../export/glb-export";
 import { downloadExportFiles } from "../export/download";
 import {
   isImageFile,
@@ -159,13 +164,8 @@ import {
   parseProjectionFile,
 } from "../import/blender-projection-import";
 import type { BlenderImportDetail } from "../ui/panels/blender-import-popup";
-import {
-  buildGlbFrames,
-  deriveLayerNameFromGlbFile,
-  isGlbFile,
-  pickGlbFile,
-} from "../import/glb-import";
-import type { GlbImportDetail } from "../ui/panels/glb-import-popup";
+import { isGlbFile } from "../import/glb-import";
+import { importGlbBuffer } from "../tools/stamp-3d-library";
 import { documentNameStore } from "../state/document-ui";
 import { assetCache, isAudioFile, putAsset } from "../document/assets";
 import { AudioPlayback } from "../audio/audio-playback";
@@ -212,6 +212,7 @@ class App {
   private directSelectController: DirectSelectController;
   private createPointsController: CreatePointsController;
   private artisticTextController: ArtisticTextController;
+  private stamp3dController: Stamp3dController;
   private magnetController: MagnetController;
   private magicMoveController: MagicMoveController;
   private magicMorphController: MagicMorphController;
@@ -240,10 +241,10 @@ class App {
   private symbolInstancePopup: FlipCelSymbolInstancePopup;
   private godotExportPopup: FlipCelGodotExportPopup;
   private svgExportPopup: FlipCelSvgExportPopup;
+  private glbExportPopup: FlipCelGlbExportPopup;
   private imageImportPopup: FlipCelImageImportPopup;
   private svgImportPopup: FlipCelSvgImportPopup;
   private blenderImportPopup: FlipCelBlenderImportPopup;
-  private glbImportPopup: FlipCelGlbImportPopup;
   private camera: Camera;
   private toolSession!: ToolSession;
   private timelineSession!: TimelineSession;
@@ -375,6 +376,13 @@ class App {
       this.chromeLayer,
     );
     this.documentManager = new DocumentManager(this.renderer);
+    this.stamp3dController = new Stamp3dController(
+      this.renderer,
+      this.camera,
+      this.chromeLayer,
+      this.documentManager,
+      this.tracer,
+    );
     this.historyManager = new HistoryManager(this.documentManager);
 
     // One painter per canvas. Everything else only marks surfaces dirty.
@@ -426,6 +434,8 @@ class App {
     );
     this.createPointsController.setSnapshotCallback(() => this.historyManager.snapshot());
     this.artisticTextController.setSnapshotCallback(() => this.historyManager.snapshot());
+    this.stamp3dController.setSnapshotCallback(() => this.historyManager.snapshot("3D Stamp"));
+    this.stamp3dController.setFramesStampedCallback(() => this.requestRedraw());
     this.magnetController.setSnapshotCallback(() => this.historyManager.snapshot());
     this.magnetController.setLiveEditStartCallback(() =>
       this.documentManager.refreshOnionSkin(),
@@ -562,6 +572,12 @@ class App {
     this.svgExportPopup.addEventListener("svg-export", (e: Event) => {
       void this.onExportSvg((e as CustomEvent<SvgExportOptions>).detail);
     });
+    this.glbExportPopup = document.getElementById(
+      "glb-export-popup",
+    ) as FlipCelGlbExportPopup;
+    this.glbExportPopup.addEventListener("glb-export", (e: Event) => {
+      void this.onExportGlb((e as CustomEvent<GlbExportOptions>).detail);
+    });
     this.imageImportPopup = document.getElementById(
       "image-import-popup",
     ) as FlipCelImageImportPopup;
@@ -579,12 +595,6 @@ class App {
     ) as FlipCelBlenderImportPopup;
     this.blenderImportPopup.addEventListener("blender-import", (e: Event) => {
       void this.onImportBlender((e as CustomEvent<BlenderImportDetail>).detail);
-    });
-    this.glbImportPopup = document.getElementById(
-      "glb-import-popup",
-    ) as FlipCelGlbImportPopup;
-    this.glbImportPopup.addEventListener("glb-import", (e: Event) => {
-      void this.onImportGlb((e as CustomEvent<GlbImportDetail>).detail);
     });
     this.setupFileDrop();
     this.timelineSession = new TimelineSession({
@@ -614,6 +624,30 @@ class App {
     };
     this.toolSettingsPanel.addEventListener("magic-move-apply", onMagicMoveApply);
     this.magicMovePopup.addEventListener("magic-move-apply", onMagicMoveApply);
+    this.toolSettingsPanel.addEventListener("stamp-3d-commit", () => {
+      void this.stamp3dController.stampCurrentFrame();
+    });
+    this.toolSettingsPanel.addEventListener("stamp-3d-commit-anim", () => {
+      void this.stamp3dController.stampAnimation();
+    });
+    window.addEventListener("keydown", (e: KeyboardEvent) => {
+      if (toolStore.get() !== "stamp-3d") return;
+      if (e.key !== "Enter" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (this.stamp3dController.hasAsset()) {
+        e.preventDefault();
+        void this.stamp3dController.stampCurrentFrame();
+      }
+    });
     this.toolSettingsPanel.addEventListener("select-copy", () => {
       setSelectionClipboardFromSelection(this.renderer);
     });
@@ -714,6 +748,9 @@ class App {
 
     // Initialize unified input manager
     this.inputManager = new UnifiedInputManager(this.uiCanvas, this.config);
+    this.inputManager.setWheelInterceptor((x, y, deltaY, shiftKey) =>
+      this.stamp3dController.handleWheel(x, y, deltaY, shiftKey),
+    );
     this.toolSession = new ToolSession({
       getConfig: () => this.config,
       getPixelCanvas: () => this.pixelCanvas,
@@ -723,6 +760,7 @@ class App {
       directSelectController: this.directSelectController,
       createPointsController: this.createPointsController,
       artisticTextController: this.artisticTextController,
+      stamp3dController: this.stamp3dController,
       magnetController: this.magnetController,
       magicMoveController: this.magicMoveController,
       magicMorphController: this.magicMorphController,
@@ -835,14 +873,14 @@ class App {
       onExportGodotOpen: (anchor) => {
         void this.godotExportPopup.showNearAnchor(anchor);
       },
+      onExportGlbOpen: (anchor) => {
+        void this.glbExportPopup.showNearAnchor(anchor);
+      },
       onImportImageOpen: (anchor) => {
         void this.onImportImageOpen(anchor);
       },
       onImportSvgOpen: (anchor) => {
         void this.onImportSvgOpen(anchor);
-      },
-      onImportGlbOpen: (anchor) => {
-        void this.onImportGlbOpen(anchor);
       },
       onDocSave: () => this.onDocSave(),
       onDocOpen: () => this.onDocOpen(),
@@ -1153,6 +1191,9 @@ class App {
       case "artistic-text":
         this.artisticTextController.paintUI();
         return;
+      case "stamp-3d":
+        this.stamp3dController.paintUI();
+        return;
       case "select":
         if (this.selectionController.hasTransientUI()) this.selectionController.paintUI();
         return;
@@ -1200,6 +1241,9 @@ class App {
     }
     if (toolStore.get() === "artistic-text" && this.artisticTextController.hasDraft()) {
       this.artisticTextController.drawUI();
+    }
+    if (toolStore.get() === "stamp-3d") {
+      this.stamp3dController.drawUI();
     }
     if (!this.functionsPanel.open && this.functionsPanelDismissed) return;
     this.functionsPanelDismissed = true;
@@ -1378,6 +1422,7 @@ class App {
     if (tool !== "artistic-text") {
       void this.artisticTextController.flushOrClear();
     }
+    this.stamp3dController.setActive(tool === "stamp-3d");
     if (tool !== "magic-move") {
       this.magicMoveController.deactivate();
     }
@@ -2474,6 +2519,24 @@ class App {
     }
   }
 
+  private async onExportGlb(options: GlbExportOptions) {
+    await this.timelineSession.commitLiveEdits();
+    try {
+      const { files } = exportDocumentGlb({
+        documentManager: this.documentManager,
+        stage: stageStore.get(),
+        documentName: documentNameStore.get(),
+        options,
+      });
+      await downloadExportFiles(files);
+    } catch (err) {
+      console.error("GLB export failed", err);
+    } finally {
+      this.glbExportPopup.exportFinished();
+      this.filePanel.hidePanel();
+    }
+  }
+
   private async addAudioLayerFromDrop(file: File): Promise<void> {
     const name = file.name.replace(/\.[^.]+$/, "").trim() || "Audio";
     await this.onLayerAdd(generateLayerId(), name, "audio", file);
@@ -2505,11 +2568,12 @@ class App {
         return;
       }
       if (isGlbFile(file)) {
-        void this.glbImportPopup.openForFile(
-          file,
-          null,
-          this.documentManager.getFrameRate(),
-        );
+        void file.arrayBuffer().then((buf) => {
+          importGlbBuffer(file.name, buf);
+          this.switchTool("stamp-3d");
+        }).catch((err) => {
+          console.error("GLB import failed", err);
+        });
         return;
       }
       if (file.name.toLowerCase().endsWith(".flipcel-proj.json")) {
@@ -2535,53 +2599,6 @@ class App {
       return;
     }
     await this.imageImportPopup.openForFile(file, anchor);
-  }
-
-  private async onImportGlbOpen(anchor: HTMLElement) {
-    const file = await pickGlbFile();
-    if (!file) return;
-    if (!isGlbFile(file)) {
-      alert("Please choose a .glb file.");
-      return;
-    }
-    await this.glbImportPopup.openForFile(
-      file,
-      anchor,
-      this.documentManager.getFrameRate(),
-    );
-  }
-
-  private async onImportGlb(detail: GlbImportDetail) {
-    await this.timelineSession.commitLiveEdits();
-    try {
-      const stage = stageStore.get();
-      const built = buildGlbFrames(
-        detail.scene,
-        { width: stage.width, height: stage.height },
-        this.documentManager.palette,
-        detail.options,
-      );
-      try {
-        const layerName = deriveLayerNameFromGlbFile(detail.file.name);
-        this.documentManager.importVectorLayerFrames({
-          name: layerName,
-          frames: built.map((fr) => ({
-            frameIndex: fr.frameIndex,
-            json: fr.encodedJson,
-          })),
-        });
-      } finally {
-        for (const fr of built) fr.layer?.free();
-      }
-      this.historyManager.snapshot("Import 3D (.glb)");
-      this.requestRedraw();
-    } catch (err) {
-      console.error("GLB import failed", err);
-      alert("3D (.glb) import failed: " + (err instanceof Error ? err.message : String(err)));
-    } finally {
-      this.glbImportPopup.importFinished();
-      this.filePanel.hidePanel();
-    }
   }
 
   private async onImportBlender(detail: BlenderImportDetail) {

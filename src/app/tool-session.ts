@@ -14,6 +14,7 @@ import type { SelectionController } from "../editing/object-select";
 import type { DirectSelectController } from "../editing/direct-select";
 import type { CreatePointsController } from "../editing/create-points";
 import type { ArtisticTextController } from "../editing/artistic-text";
+import type { Stamp3dController } from "../editing/stamp-3d";
 import type { MagnetController } from "../editing/magnet";
 import type { MagicMoveController } from "../editing/magic-move";
 import type { MagicMorphController } from "../editing/magic-morph";
@@ -56,7 +57,7 @@ import { stampBrushStroke } from "../tools/brush";
 import { replaceLassoStroke } from "../tools/lasso";
 import { buildPrimitiveShape, isShapeKind } from "../tools/shape";
 import { fillAt } from "../editing/fill-region";
-import { simplifyRings } from "../editing/direct-select/fit-curve";
+import { fitNativeQuadratics, simplifyRings } from "../editing/direct-select/fit-curve";
 import { commitPaint, pixelToWorldAffine, tracedSvgToWorldRings, viewportToWorldAffine, worldRings } from "../vector/paint";
 import { MarqueeTracker } from "../editing/marquee";
 import {
@@ -103,6 +104,7 @@ export interface ToolSessionDeps {
   directSelectController: DirectSelectController;
   createPointsController: CreatePointsController;
   artisticTextController: ArtisticTextController;
+  stamp3dController: Stamp3dController;
   magnetController: MagnetController;
   magicMoveController: MagicMoveController;
   magicMorphController: MagicMorphController;
@@ -167,10 +169,17 @@ export class ToolSession {
         return;
       }
       const config = deps.getConfig();
-      const rings = simplifyRings(
+      const pxScale = Math.hypot(
+        pixelToWorldAffine(config, deps.camera)[0],
+        pixelToWorldAffine(config, deps.camera)[1],
+      );
+      const simplified = simplifyRings(
         tracedSvgToWorldRings(svg, config, deps.camera),
         traceSimplifyWorld(tool, config, deps.camera),
       );
+      // Fit native quadratics at ~0.3 screen-px tolerance so the DCEL doesn't chop
+      // every cubic into 2-6 tiny quadratics.
+      const rings = fitNativeQuadratics(simplified, Math.max(0.05, 0.3 * pxScale));
       const changed = commitPaint(
         deps.renderer,
         rings,
@@ -370,6 +379,7 @@ export class ToolSession {
         tool === "direct-select" ||
         tool === "create-points" ||
         tool === "artistic-text" ||
+        tool === "stamp-3d" ||
         tool === "magnet" ||
         tool === "magic-move" ||
         tool === "magic-morph" ||
@@ -419,6 +429,11 @@ export class ToolSession {
       );
       if (!activeLayer || !isLayerDrawable(activeLayer)) return;
       deps.artisticTextController.handleStart(point);
+      return;
+    }
+
+    if (tool === "stamp-3d") {
+      deps.stamp3dController.handleStart(point);
       return;
     }
 
@@ -547,6 +562,11 @@ export class ToolSession {
       return;
     }
 
+    if (tool === "stamp-3d") {
+      deps.stamp3dController.handleMove(point);
+      return;
+    }
+
     if (tool === "magic-move") {
       deps.magicMoveController.handleMove(point);
       return;
@@ -653,6 +673,11 @@ export class ToolSession {
 
     if (tool === "artistic-text") {
       deps.artisticTextController.handleEnd();
+      return;
+    }
+
+    if (tool === "stamp-3d") {
+      deps.stamp3dController.handleEnd();
       return;
     }
 
@@ -780,6 +805,11 @@ export class ToolSession {
 
     if (tool === "artistic-text") {
       deps.artisticTextController.handleCancel();
+      return;
+    }
+
+    if (tool === "stamp-3d") {
+      deps.stamp3dController.handleCancel();
       return;
     }
 

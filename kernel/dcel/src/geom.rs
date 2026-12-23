@@ -52,8 +52,8 @@ pub fn edge_at(a: P, b: P, ctrl: Option<P>, t: f64) -> (f64, f64) {
 }
 
 /// Tolerance (twips) for approximating cubics with quadratics.
-/// One twip is the floor. Coarser outlines are a trace-tool choice.
-pub const CUBIC_TOL: f64 = 1.0;
+/// 6 twips = 0.3 CSS px, keeping curves lean without visible loss.
+pub const CUBIC_TOL: f64 = 6.0;
 
 /// The control lies on the chord, so the quadratic does not bend.
 /// Integer twips already round it; anything off the line stays a curve.

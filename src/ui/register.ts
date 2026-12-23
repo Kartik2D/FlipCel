@@ -31,10 +31,10 @@ import "./panels/auto-morph-popup";
 import "./panels/symbol-instance-popup";
 import "./panels/godot-export-popup";
 import "./panels/svg-export-popup";
+import "./panels/glb-export-popup";
 import "./panels/image-import-popup";
 import "./panels/svg-import-popup";
 import "./panels/blender-import-popup";
-import "./panels/glb-import-popup";
 import "./panels/help-popup";
 
 export { Block } from "./primitives/block";
@@ -71,10 +71,10 @@ export { FlipCelAutoMorphPopup } from "./panels/auto-morph-popup";
 export { FlipCelSymbolInstancePopup } from "./panels/symbol-instance-popup";
 export { FlipCelGodotExportPopup } from "./panels/godot-export-popup";
 export { FlipCelSvgExportPopup } from "./panels/svg-export-popup";
+export { FlipCelGlbExportPopup } from "./panels/glb-export-popup";
 export { FlipCelImageImportPopup } from "./panels/image-import-popup";
 export { FlipCelSvgImportPopup } from "./panels/svg-import-popup";
 export { FlipCelBlenderImportPopup } from "./panels/blender-import-popup";
-export { FlipCelGlbImportPopup } from "./panels/glb-import-popup";
 
 declare global {
   interface HTMLElementTagNameMap {
@@ -110,9 +110,9 @@ declare global {
     "flipcel-symbol-instance-popup": import("./panels/symbol-instance-popup").FlipCelSymbolInstancePopup;
     "flipcel-godot-export-popup": import("./panels/godot-export-popup").FlipCelGodotExportPopup;
     "flipcel-svg-export-popup": import("./panels/svg-export-popup").FlipCelSvgExportPopup;
+    "flipcel-glb-export-popup": import("./panels/glb-export-popup").FlipCelGlbExportPopup;
     "flipcel-image-import-popup": import("./panels/image-import-popup").FlipCelImageImportPopup;
     "flipcel-svg-import-popup": import("./panels/svg-import-popup").FlipCelSvgImportPopup;
     "flipcel-blender-import-popup": import("./panels/blender-import-popup").FlipCelBlenderImportPopup;
-    "flipcel-glb-import-popup": import("./panels/glb-import-popup").FlipCelGlbImportPopup;
   }
 }

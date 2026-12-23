@@ -670,7 +670,7 @@
         <flipcel-library-panel id="library-panel" draggable resizable style="--panel-top: 24%; --panel-right: 1%; display: none;"></flipcel-library-panel>
         <flipcel-layers-panel id="layers-panel" draggable resizable style="--panel-bottom: 2%; --panel-left: 1%; display: none;"></flipcel-layers-panel>
         <flipcel-layer-fx-panel id="layer-fx-panel" draggable resizable style="display: none;"></flipcel-layer-fx-panel>
-        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(75% - 120px); --panel-left: calc(var(--flipcel-dock-left, 0px) + 12px);"></flipcel-wheel-panel>
+        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(var(--flipcel-dock-top, 0px) + (100vh - var(--flipcel-dock-top, 0px) - var(--flipcel-dock-bottom, 0px)) / 2 - 120px); --panel-left: calc(var(--flipcel-dock-left, 0px) - 12px);"></flipcel-wheel-panel>
         <flipcel-functions-panel id="functions-panel"></flipcel-functions-panel>
         <flipcel-magic-move-popup id="magic-move-popup"></flipcel-magic-move-popup>
         <flipcel-magic-morph-popup id="magic-morph-popup"></flipcel-magic-morph-popup>
@@ -678,10 +678,10 @@
         <flipcel-symbol-instance-popup id="symbol-instance-popup" style="display: none;"></flipcel-symbol-instance-popup>
         <flipcel-godot-export-popup id="godot-export-popup" style="display: none;"></flipcel-godot-export-popup>
         <flipcel-svg-export-popup id="svg-export-popup" style="display: none;"></flipcel-svg-export-popup>
+        <flipcel-glb-export-popup id="glb-export-popup" style="display: none;"></flipcel-glb-export-popup>
         <flipcel-image-import-popup id="image-import-popup" draggable resizable style="display: none;"></flipcel-image-import-popup>
         <flipcel-svg-import-popup id="svg-import-popup" style="display: none;"></flipcel-svg-import-popup>
         <flipcel-blender-import-popup id="blender-import-popup" style="display: none;"></flipcel-blender-import-popup>
-        <flipcel-glb-import-popup id="glb-import-popup" style="display: none;"></flipcel-glb-import-popup>
         <flipcel-startup-panel id="startup-panel" draggable style="display: none;"></flipcel-startup-panel>
 
         <script type="module" src="/src/main.ts"></script>

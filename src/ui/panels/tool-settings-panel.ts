@@ -12,6 +12,19 @@ import {
   selectArtisticTextFont,
 } from "../../tools/artistic-text-font";
 import {
+  STAMP_3D_MAX_FOV,
+  STAMP_3D_MIN_FOV,
+  getActiveStamp3dAsset,
+  pickAndImportGlbAssets,
+  resetStamp3dCamera,
+  selectStamp3dAsset,
+  setStamp3dAnimation,
+  setStampCameraFov,
+  stamp3dLibraryStore,
+  stamp3dSessionStore,
+  type Stamp3dDragMode,
+} from "../../tools/stamp-3d-library";
+import {
   toolStore,
   modifiersStore,
   toolSettingsStore,
@@ -58,6 +71,8 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
   private selection = new StoreController(this, selectionStore);
   private selectionClipboard = new StoreController(this, selectionClipboardStore);
   private artisticTextFont = new StoreController(this, artisticTextFontStore);
+  private stamp3dLibrary = new StoreController(this, stamp3dLibraryStore);
+  private stamp3dSession = new StoreController(this, stamp3dSessionStore);
 
   static styles = css`
     ${FloatingPanel.styles}
@@ -122,6 +137,24 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       display: block;
       width: 68%;
       height: 68%;
+    }
+
+    .shape-cell img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      pointer-events: none;
+    }
+
+    .shape-cell.add-cell {
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .glb-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(48px, 100%), 1fr));
     }
 
     /* Brush size: one track, min and max handles. Thumbs match the range inputs. */
@@ -385,6 +418,221 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
     }
 
     return html``;
+  }
+
+  private renderStamp3dSettings(): TemplateResult {
+    const lib = this.stamp3dLibrary.value;
+    const session = this.stamp3dSession.value;
+    const active = getActiveStamp3dAsset();
+    const cam = session.camera;
+    const fov = cam ? Math.round(cam.fovDeg) : 45;
+    const dragModes: Array<{ id: Stamp3dDragMode; label: string }> = [
+      { id: "orbit", label: "Orbit" },
+      { id: "pan", label: "Pan" },
+      { id: "zoom", label: "Zoom" },
+      { id: "move", label: "Move" },
+    ];
+    const anims = active?.scene.animations ?? [];
+
+    return html`
+      <label>
+        <span>3D Models (${lib.assets.length})</span>
+        <div class="shape-grid glb-grid">
+          ${lib.assets.map((asset) => {
+            const isSelected = active?.id === asset.id;
+            return html`
+              <button
+                type="button"
+                class="shape-cell"
+                title=${asset.name}
+                aria-label=${asset.name}
+                aria-pressed=${isSelected ? "true" : "false"}
+                ?active=${isSelected}
+                @click=${() => selectStamp3dAsset(asset.id)}
+              >
+                ${asset.thumbnail
+                  ? html`<img src=${asset.thumbnail} alt=${asset.name} />`
+                  : html`<span>3D</span>`}
+              </button>
+            `;
+          })}
+          <button
+            type="button"
+            class="shape-cell add-cell"
+            title="Import .glb model"
+            aria-label="Import .glb model"
+            @click=${() => void pickAndImportGlbAssets()}
+          >
+            +
+          </button>
+        </div>
+      </label>
+
+      ${active && cam
+        ? html`
+            <label>
+              <span>Drag mode</span>
+              <div class="row">
+                ${dragModes.map(
+                  (m) => html`
+                    <blocky-button
+                      flat
+                      ?active=${session.dragMode === m.id}
+                      @click=${() =>
+                        stamp3dSessionStore.update((s) => ({
+                          ...s,
+                          dragMode: m.id,
+                        }))}
+                      >${m.label}</blocky-button
+                    >
+                  `,
+                )}
+              </div>
+            </label>
+
+            <label>
+              <span>FOV: ${fov}°</span>
+              <input
+                type="range"
+                min=${STAMP_3D_MIN_FOV}
+                max=${STAMP_3D_MAX_FOV}
+                step="1"
+                .value=${String(fov)}
+                @input=${(e: Event) => {
+                  const v = parseFloat((e.target as HTMLInputElement).value);
+                  stamp3dSessionStore.update((s) =>
+                    s.camera ? { ...s, camera: setStampCameraFov(s.camera, v) } : s,
+                  );
+                }}
+              />
+            </label>
+
+            <label>
+              <span>Color</span>
+              <div class="row">
+                <blocky-button
+                  flat
+                  ?active=${session.colorMode === "materials"}
+                  @click=${() =>
+                    stamp3dSessionStore.update((s) => ({
+                      ...s,
+                      colorMode: "materials",
+                    }))}
+                  >Materials</blocky-button
+                >
+                <blocky-button
+                  flat
+                  ?active=${session.colorMode === "random"}
+                  @click=${() =>
+                    stamp3dSessionStore.update((s) => ({
+                      ...s,
+                      colorMode: "random",
+                    }))}
+                  >Random</blocky-button
+                >
+              </div>
+            </label>
+
+            <div class="toggle">
+              <span>Shadows</span>
+              <input
+                type="checkbox"
+                .checked=${session.shadows}
+                @change=${(e: Event) =>
+                  stamp3dSessionStore.update((s) => ({
+                    ...s,
+                    shadows: (e.target as HTMLInputElement).checked,
+                  }))}
+              />
+            </div>
+
+            ${anims.length > 0
+              ? html`
+                  <label>
+                    <span>Animation</span>
+                    <select
+                      .value=${String(session.animationIndex)}
+                      @change=${(e: Event) =>
+                        setStamp3dAnimation(
+                          parseInt((e.target as HTMLSelectElement).value, 10),
+                        )}
+                    >
+                      <option value="-1" ?selected=${session.animationIndex === -1}>
+                        Static Pose
+                      </option>
+                      ${anims.map(
+                        (a, i) => html`
+                          <option
+                            value=${String(i)}
+                            ?selected=${session.animationIndex === i}
+                          >
+                            ${a.name || `Animation ${i + 1}`}
+                          </option>
+                        `,
+                      )}
+                    </select>
+                  </label>
+                  ${session.animationIndex >= 0 && session.animFrameCount > 1
+                    ? html`
+                        <label>
+                          <span>Frame: ${session.animFrame + 1}/${session.animFrameCount}</span>
+                          <input
+                            type="range"
+                            min="0"
+                            max=${session.animFrameCount - 1}
+                            step="1"
+                            .value=${String(session.animFrame)}
+                            @input=${(e: Event) =>
+                              stamp3dSessionStore.update((s) => ({
+                                ...s,
+                                animFrame: parseInt(
+                                  (e.target as HTMLInputElement).value,
+                                  10,
+                                ),
+                              }))}
+                          />
+                        </label>
+                      `
+                    : nothing}
+                `
+              : nothing}
+
+            <div class="btn-group">
+              <blocky-button
+                flat
+                stretch
+                @click=${() => resetStamp3dCamera()}
+                >Reset cam</blocky-button
+              >
+              <blocky-button
+                flat
+                accent
+                stretch
+                @click=${() => this.emit("stamp-3d-commit")}
+                >Stamp</blocky-button
+              >
+            </div>
+            ${session.animationIndex >= 0 && session.animFrameCount > 1
+              ? html`
+                  <blocky-button
+                    flat
+                    stretch
+                    @click=${() => this.emit("stamp-3d-commit-anim")}
+                    >Stamp animation (${session.animFrameCount}f)</blocky-button
+                  >
+                `
+              : nothing}
+          `
+        : html`
+            <blocky-button
+              flat
+              accent
+              stretch
+              @click=${() => void pickAndImportGlbAssets()}
+              >Import .glb</blocky-button
+            >
+          `}
+    `;
   }
 
   private renderArtisticTextFont(): TemplateResult {
@@ -698,7 +946,11 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
       }
     }
 
-    if (schemaKeys.length === 0 && currentToolId !== "artistic-text") {
+    if (
+      schemaKeys.length === 0 &&
+      currentToolId !== "artistic-text" &&
+      currentToolId !== "stamp-3d"
+    ) {
       return showsPixelRes ? html`${this.renderPixelRes()}` : html``;
     }
 
@@ -728,6 +980,7 @@ export class FlipCelToolSettingsPanel extends FloatingPanel {
         return this.renderSetting(currentToolId, key, schema[key], toolSettings[key]);
       })}
       ${currentToolId === "artistic-text" ? this.renderArtisticTextFont() : ""}
+      ${currentToolId === "stamp-3d" ? this.renderStamp3dSettings() : ""}
       ${currentToolId === "select"
         ? html`
             <div class="btn-group">

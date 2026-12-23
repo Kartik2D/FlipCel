@@ -22,6 +22,7 @@ export type HelpId =
   | "tool.direct-select"
   | "tool.create-points"
   | "tool.artistic-text"
+  | "tool.stamp-3d"
   | "tool.magnet"
   | "tool.magic-move"
   | "tool.magic-morph"
@@ -122,6 +123,12 @@ export const HELP_CATALOG: Record<HelpId, HelpEntry> = {
     id: "tool.artistic-text",
     title: "Artistic Text",
     body: "Drag to size it, then type. Enter places the text; Shift+Enter adds a line. Hold the tool to pick a font.",
+    section: "Tools",
+  },
+  "tool.stamp-3d": {
+    id: "tool.stamp-3d",
+    title: "3D Stamp",
+    body: "Import .glb models and pose them live in a 3D viewport box. Drag inside to orbit (Shift pan, Alt zoom, wheel zoom, Shift+wheel FOV), drag handles to resize/rotate like a symbol, and press Enter or Stamp to bake into vector fills.",
     section: "Tools",
   },
   "tool.magnet": {

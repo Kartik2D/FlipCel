@@ -17,7 +17,8 @@
     "check:fx": "node --import ./scripts/ts-resolve.mjs src/render/fx/params.check.ts",
     "check:tiling": "node --import ./scripts/ts-resolve.mjs src/geometry/tiling.check.ts",
     "check:blender-import": "node --import ./scripts/ts-resolve.mjs src/import/blender-projection-import.check.ts",
-    "check:glb-import": "node --import ./scripts/ts-resolve.mjs src/import/glb-import.check.ts"
+    "check:glb-import": "node --import ./scripts/ts-resolve.mjs src/import/glb-import.check.ts",
+    "check:glb-export": "node --import ./scripts/ts-resolve.mjs src/export/glb-export.check.ts"
   },
   "dependencies": {
     "@visioncortex/vtracer": "^1.0.0-alpha.4",

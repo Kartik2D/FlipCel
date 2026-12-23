@@ -28,7 +28,7 @@ export const traceSimplifySetting = {
   min: 0,
   max: 8,
   step: 0.1,
-  default: 0,
+  default: 0.5,
 };
 
 /** Pixel-canvas stroke width (traced tools). */

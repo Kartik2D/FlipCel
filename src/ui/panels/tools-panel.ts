@@ -34,7 +34,7 @@ export class FlipCelToolsPanel extends FloatingPanel {
   /** Panel tool order grouped by function; pan is dock-only and omitted here. */
   private static readonly TOOL_GROUPS: ToolId[][] = [
     ["select", "direct-select"],
-    ["brush", "lasso", "shape", "create-points", "artistic-text"],
+    ["brush", "lasso", "shape", "create-points", "artistic-text", "stamp-3d"],
     ["offset", "magnet", "magic-move", "magic-morph"],
     ["fill", "eyedropper"],
   ];

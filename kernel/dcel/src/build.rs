@@ -41,6 +41,17 @@ pub(crate) fn overlay(pieces: Vec<Piece>, ov: Overlay) -> Labeled {
 
 pub(crate) fn finish(labeled: &Labeled) -> Map {
     let kept = dissolve(&labeled.built, &labeled.fills);
+    if kept.len() == labeled.built.pairs.len() {
+        // Nothing dissolved — reuse the existing built topology instead of rebuilding twice.
+        let built = Built {
+            verts: labeled.built.verts.clone(),
+            halfs: labeled.built.halfs.clone(),
+            pairs: labeled.built.pairs.clone(),
+            faces: labeled.built.faces.clone(),
+            face_halves: Vec::new(),
+        };
+        return into_map(built, labeled.fills.clone());
+    }
     let built = build(kept);
     let fills = fills_from_labels(&built);
     into_map(built, fills)
@@ -301,12 +312,13 @@ fn attach(verts: &[P], halfs: &mut [HalfEdge], cycles: &[u32]) -> (Vec<Face>, Ve
             }
         }
     }
+    let edge_index = EdgeYIndex::new(verts, halfs);
     let mut sets = UnionFind::new(n + 1);
     for c in 0..n {
         if area[c] > 0 {
             continue;
         }
-        match ray_left(verts, halfs, leftmost[c], Some(c as u32)) {
+        match ray_left_indexed(verts, halfs, &edge_index, leftmost[c], Some(c as u32)) {
             Some(hit) => sets.union(c, halfs[hit as usize].face as usize),
             None => sets.union(c, n),
         }
@@ -468,6 +480,127 @@ fn ray_hits(a: P, b: P, ctrl: Option<P>, sy: f64, out: &mut Vec<RayHit>) {
             dy: if ty > 0.0 { 1 } else { -1 },
         });
     }
+}
+
+/// Horizontal-band spatial index accelerating `ray_left` from O(E) to O(band).
+struct EdgeYIndex {
+    y_min: f64,
+    inv_step: f64,
+    buckets: Vec<Vec<u32>>,
+    /// Per-edge (x_min, x_max) for cheap rejection before calling `ray_hits`.
+    edge_x: Vec<(f64, f64)>,
+}
+
+impl EdgeYIndex {
+    fn new(verts: &[P], halfs: &[HalfEdge]) -> Option<Self> {
+        let edge_count = halfs.len() / 2;
+        if edge_count < 64 {
+            return None;
+        }
+        let mut y_min = f64::MAX;
+        let mut y_max = f64::MIN;
+        let mut edge_y = Vec::with_capacity(edge_count);
+        let mut edge_x = Vec::with_capacity(edge_count);
+        for k in 0..edge_count {
+            let (a, b, ctrl) = edge_geometry(verts, halfs, (2 * k) as u32);
+            let mut x0 = a.0.min(b.0) as f64;
+            let mut x1 = a.0.max(b.0) as f64;
+            let mut ey0 = a.1.min(b.1) as f64;
+            let mut ey1 = a.1.max(b.1) as f64;
+            if let Some(c) = ctrl {
+                x0 = x0.min(c.0 as f64);
+                x1 = x1.max(c.0 as f64);
+                ey0 = ey0.min(c.1 as f64);
+                ey1 = ey1.max(c.1 as f64);
+            }
+            y_min = y_min.min(ey0);
+            y_max = y_max.max(ey1);
+            edge_y.push((ey0, ey1));
+            edge_x.push((x0, x1));
+        }
+        let span = y_max - y_min;
+        if !(span > 0.0) {
+            return None;
+        }
+        let bucket_count = (edge_count / 2).clamp(16, 1024);
+        let inv_step = bucket_count as f64 / span;
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); bucket_count];
+        for (k, &(ey0, ey1)) in edge_y.iter().enumerate() {
+            let raw0 = (((ey0 - y_min) * inv_step).floor() as isize).clamp(0, (bucket_count - 1) as isize) as usize;
+            let raw1 = (((ey1 - y_min) * inv_step).floor() as isize).clamp(0, (bucket_count - 1) as isize) as usize;
+            // Pad by ±1 bucket so rays landing on a bucket boundary can never miss an edge due to float rounding.
+            let b0 = raw0.saturating_sub(1);
+            let b1 = (raw1 + 1).min(bucket_count - 1);
+            for bucket in &mut buckets[b0..=b1] {
+                bucket.push(k as u32);
+            }
+        }
+        Some(Self {
+            y_min,
+            inv_step,
+            buckets,
+            edge_x,
+        })
+    }
+
+    fn bucket_for_y(&self, sy: f64) -> Option<&[u32]> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let raw = (sy - self.y_min) * self.inv_step;
+        if raw < -1e-7 || raw > self.buckets.len() as f64 + 1e-7 {
+            return None;
+        }
+        let idx = (raw.floor() as isize).clamp(0, (self.buckets.len() - 1) as isize) as usize;
+        Some(&self.buckets[idx])
+    }
+}
+
+fn ray_left_indexed(
+    verts: &[P],
+    halfs: &[HalfEdge],
+    index: &Option<EdgeYIndex>,
+    start: (f64, f64),
+    skip: Option<u32>,
+) -> Option<u32> {
+    let Some(idx) = index.as_ref() else {
+        return ray_left(verts, halfs, start, skip);
+    };
+    let (sx, sy) = start;
+    let Some(candidates) = idx.bucket_for_y(sy) else {
+        return None;
+    };
+    let mut best: Option<(f64, f64, u32)> = None;
+    let mut hits = Vec::new();
+    for &k in candidates {
+        let (ex0, _ex1) = idx.edge_x[k as usize];
+        if ex0 >= sx - 1e-7 {
+            continue;
+        }
+        let h0 = 2 * k;
+        if let Some(c) = skip
+            && (halfs[h0 as usize].face == c || halfs[h0 as usize + 1].face == c)
+        {
+            continue;
+        }
+        let (a, b, ctrl) = edge_geometry(verts, halfs, h0);
+        hits.clear();
+        ray_hits(a, b, ctrl, sy, &mut hits);
+        for hit in &hits {
+            if hit.x >= sx - 1e-7 {
+                continue;
+            }
+            let half = if hit.dy < 0 { h0 } else { h0 + 1 };
+            let better = match best {
+                None => true,
+                Some((bx, bk, _)) => hit.x > bx || (hit.x == bx && hit.key > bk),
+            };
+            if better {
+                best = Some((hit.x, hit.key, half));
+            }
+        }
+    }
+    best.map(|(_, _, half)| half)
 }
 
 /// Nearest edge crossing the leftward ray from `start`, as the half-edge

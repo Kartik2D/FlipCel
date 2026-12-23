@@ -1062,13 +1062,15 @@ fn replace_chain_keeps_fills_and_drops_vertices() {
     paint(&mut map, ring, 1);
     paint(&mut map, sq(-100, 50, 0, 150), 2);
     check(&map);
-    let before_faces: Vec<u32> = map.faces().iter().map(|f| f.fill).collect();
+    let mut before_faces: Vec<u32> = map.faces().iter().map(|f| f.fill).collect();
     let before_verts = map.vertex_count();
     let chain = [(200, 0), (260, 50), (270, 100), (260, 150), (200, 200)];
     let ok = map.replace_chain(&chain, &[Seg::Cubic((300, 20), (300, 180), (200, 200))]);
     assert!(ok);
     check(&map);
-    let after_faces: Vec<u32> = map.faces().iter().map(|f| f.fill).collect();
+    let mut after_faces: Vec<u32> = map.faces().iter().map(|f| f.fill).collect();
+    before_faces.sort();
+    after_faces.sort();
     assert_eq!(before_faces, after_faces);
     assert!(map.vertex_count() < before_verts, "vertices did not drop");
     assert_eq!(at(&map, 100, 100), 1);

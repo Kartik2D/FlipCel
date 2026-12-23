@@ -48,6 +48,15 @@ export class UnifiedInputManager {
   // Active pointers tracking
   private activePointers: Map<number, PointerInfo> = new Map();
   private primaryPointerId: number | null = null;
+  private wheelInterceptor:
+    | ((x: number, y: number, deltaY: number, shiftKey: boolean) => boolean)
+    | null = null;
+
+  setWheelInterceptor(
+    fn: ((x: number, y: number, deltaY: number, shiftKey: boolean) => boolean) | null,
+  ) {
+    this.wheelInterceptor = fn;
+  }
 
   // Touch-draw deferral (prevents dots when user intended 2-finger navigation)
   private pendingTouchDraw: {
@@ -554,6 +563,10 @@ export class UnifiedInputManager {
 
     // Normalize delta across browsers
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+
+    if (this.wheelInterceptor?.(x, y, delta, e.shiftKey)) {
+      return;
+    }
 
     // Modifier+wheel = pan (uses both deltaX and deltaY for 2D scroll wheels)
     if (eventHasModifier(e, getModifierBinding("mod.wheelPan"))) {
@@ -1139,6 +1152,7 @@ export class UnifiedInputManager {
       case "direct-select":
       case "create-points":
       case "artistic-text":
+      case "stamp-3d":
       case "magic-move":
       case "magic-morph":
         this.canvas.style.cursor = "default";

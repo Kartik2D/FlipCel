@@ -29,11 +29,11 @@ type PotraceTraceOptions = {
 };
 
 const DEFAULT_POTRACE_OPTIONS: PotraceTraceOptions = {
-  turdsize: 0,
+  turdsize: 2,
   turnpolicy: 4,
   alphamax: 1,
   opticurve: true,
-  opttolerance: 0,
+  opttolerance: 0.45,
   threshold: 0.5,
   extractcolors: false,
   posterizelevel: 4,
@@ -119,7 +119,10 @@ export class Tracer {
       .replace(/<\/svg>\s*$/, "</g></svg>");
   }
 
-  async trace(canvas: HTMLCanvasElement): Promise<string | null> {
+  async trace(
+    canvas: HTMLCanvasElement,
+    overrides?: Partial<PotraceTraceOptions>,
+  ): Promise<string | null> {
     try {
       const ctx = canvas.getContext('2d');
       if (!ctx) {
@@ -182,11 +185,12 @@ export class Tracer {
       let imageBitmap: ImageBitmap | null = await createImageBitmap(tempCanvas);
 
       try {
-        // Stroke path: mono silhouette (draw tools). Keep hardcoded defaults.
+        // Stroke path: mono silhouette (draw tools) with optional overrides (e.g. 3D Stamp).
         const pathData = await this.potrace(imageBitmap, toPotraceWasmOptions({
           ...DEFAULT_POTRACE_OPTIONS,
+          ...overrides,
           extractcolors: false,
-          threshold: 0.5,
+          threshold: overrides?.threshold ?? 0.5,
         }));
 
         return this.restoreCanvasSpace(pathData, canvas, bounds);

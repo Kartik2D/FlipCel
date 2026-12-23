@@ -13,6 +13,8 @@ export const PHOSPHOR_ICONS: Record<string, string> = {
     '<rect x="32" y="32" width="192" height="192" rx="28" opacity="0.25"/><rect x="32" y="32" width="192" height="192" rx="28" fill="none" stroke="currentColor" stroke-width="16"/><rect x="72" y="72" width="112" height="112" rx="16"/>',
   symbol:
     '<path d="M223.16,68.42l-88-48a8,8,0,0,0-7.32,0l-88,48A8,8,0,0,0,32,75.55v104.9a8,8,0,0,0,4.84,7.13l88,48a8,8,0,0,0,7.32,0l88-48a8,8,0,0,0,4.84-7.13V75.55A8,8,0,0,0,223.16,68.42ZM128,48.47,201.06,88,128,127.53,54.94,88ZM48,103.21l72,39.27v73.05L48,176.26Zm88,112.32V142.48l72-39.27v73.05Z"/>',
+  "cube-3d":
+    '<path d="M128,40,204,82,128,124,52,82Z" opacity="0.22"/><path d="M216,74.8l-84-46a8,8,0,0,0-7.68,0l-84,46A8,8,0,0,0,36,81.82v92.36a8,8,0,0,0,4.16,7l84,46a8,8,0,0,0,7.68,0l84-46a8,8,0,0,0,4.16-7V81.82A8,8,0,0,0,216,74.8ZM128,45l67.3,36.85L128,118.68,60.7,81.82ZM52,95.4l68,37.24v74.4L52,169.8Zm84,111.64v-74.4L204,95.4v74.4Z"/>',
   shapes:
     '<rect x="28" y="28" width="100" height="100" rx="12" opacity="0.2"/><rect x="28" y="28" width="100" height="100" rx="12" stroke="currentColor" stroke-width="16" fill="none"/><circle cx="176" cy="176" r="52" opacity="0.2"/><circle cx="176" cy="176" r="52" stroke="currentColor" stroke-width="16" fill="none"/>',
   "paint-bucket":

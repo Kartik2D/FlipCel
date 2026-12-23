@@ -837,6 +837,7 @@ export class FlipCelTopBarPanel extends FloatingPanel {
       "keyboard-shortcuts-panel",
       "tool-settings-panel",
     ]) {
+      if (dockManager.isPanelDocked(id)) continue;
       const el = document.getElementById(id) as ToggleablePanel | null;
       if (!el) continue;
       el.resetLayout();

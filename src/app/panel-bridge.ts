@@ -76,9 +76,9 @@ export type PanelBridgeDeps = {
   onStageSizeChange: () => void;
   onExportSvgOpen: (anchor: HTMLElement) => void;
   onExportGodotOpen: (anchor: HTMLElement) => void;
+  onExportGlbOpen: (anchor: HTMLElement) => void;
   onImportImageOpen: (anchor: HTMLElement) => void;
   onImportSvgOpen: (anchor: HTMLElement) => void;
-  onImportGlbOpen: (anchor: HTMLElement) => void;
   onDocSave: () => void;
   onDocOpen: () => void | Promise<void>;
   onDocNew: () => void;
@@ -310,14 +310,14 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   filePanel.addEventListener("export-godot-open", (e: Event) => {
     deps.onExportGodotOpen((e as CustomEvent<HTMLElement>).detail);
   });
+  filePanel.addEventListener("export-glb-open", (e: Event) => {
+    deps.onExportGlbOpen((e as CustomEvent<HTMLElement>).detail);
+  });
   filePanel.addEventListener("import-image-open", (e: Event) => {
     deps.onImportImageOpen((e as CustomEvent<HTMLElement>).detail);
   });
   filePanel.addEventListener("import-svg-open", (e: Event) => {
     deps.onImportSvgOpen((e as CustomEvent<HTMLElement>).detail);
-  });
-  filePanel.addEventListener("import-glb-open", (e: Event) => {
-    deps.onImportGlbOpen((e as CustomEvent<HTMLElement>).detail);
   });
   filePanel.addEventListener("doc-save", () => deps.onDocSave());
   filePanel.addEventListener("doc-open", () => void deps.onDocOpen());

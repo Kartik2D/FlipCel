@@ -19,7 +19,7 @@ import {
   type DropTarget,
 } from "./types";
 
-const DOCK_STORAGE_KEY = "flipcel.dock.v2";
+const DOCK_STORAGE_KEY = "flipcel.dock.v3";
 const MIN_CANVAS_W = 240;
 const MIN_CANVAS_H = 160;
 const MIN_LANE_SIZE = 56;
@@ -38,12 +38,69 @@ export function defaultDockLayout(): DockLayoutState {
   return {
     version: 1,
     lanes: {
-      top: [],
+      top: [
+        {
+          id: "lane-top-bar",
+          size: 84,
+          slots: [
+            {
+              id: "slot-top-bar",
+              panelId: "top-bar",
+              weight: 1,
+            },
+          ],
+        },
+      ],
       left: [],
-      right: [],
-      bottom: [],
+      right: [
+        {
+          id: "lane-right-tools",
+          size: 126,
+          slots: [
+            {
+              id: "slot-tools",
+              panelId: "tools-panel",
+              weight: 1,
+            },
+          ],
+        },
+        {
+          id: "lane-right-inspector",
+          size: 292,
+          slots: [
+            {
+              id: "slot-color",
+              panelId: "color-panel",
+              weight: 0.46,
+            },
+            {
+              id: "slot-tool-settings",
+              panelId: "tool-settings-panel",
+              weight: 0.54,
+            },
+          ],
+        },
+      ],
+      bottom: [
+        {
+          id: "lane-bottom-layers",
+          size: 256,
+          slots: [
+            {
+              id: "slot-layers",
+              panelId: "layers-panel",
+              weight: 1,
+            },
+          ],
+        },
+      ],
     },
-    laneOrder: [],
+    laneOrder: [
+      "lane-bottom-layers",
+      "lane-right-tools",
+      "lane-right-inspector",
+      "lane-top-bar",
+    ],
   };
 }
 

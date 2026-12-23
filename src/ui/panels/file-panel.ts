@@ -400,13 +400,6 @@ export class FlipCelFilePanel extends FloatingPanel {
                 this.emit("import-svg-open", e.currentTarget as HTMLElement)}
               >Import SVG</blocky-button
             >
-            <blocky-button
-              flat
-              data-panel-trigger="glb-import-popup"
-              @click=${(e: Event) =>
-                this.emit("import-glb-open", e.currentTarget as HTMLElement)}
-              >Import 3D (.glb)</blocky-button
-            >
           </div>
           <div class="btn-group">
             <blocky-button
@@ -422,6 +415,13 @@ export class FlipCelFilePanel extends FloatingPanel {
               @click=${(e: Event) =>
                 this.emit("export-godot-open", e.currentTarget as HTMLElement)}
               >Export Godot</blocky-button
+            >
+            <blocky-button
+              flat
+              data-panel-trigger="glb-export-popup"
+              @click=${(e: Event) =>
+                this.emit("export-glb-open", e.currentTarget as HTMLElement)}
+              >Export GLB</blocky-button
             >
           </div>
         </flipcel-panel-section>

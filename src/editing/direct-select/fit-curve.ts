@@ -207,12 +207,33 @@ export function sampleQuad(p0: Px, c: Px, p2: Px, steps: number): Px[] {
 
 /**
  * Refit each closed ring with as few cubics as stay within `tol` (world px)
- * of its outline. `tol <= 0` returns the rings unchanged. A fit that does not
- * reduce the edge count is discarded, so the slider only ever simplifies.
+ * of its outline, preserving sharp corners. `tol <= 0` returns the rings
+ * unchanged. A fit that does not reduce the edge count is discarded.
  */
 export function simplifyRings(rings: readonly Ring[], tol: number): Ring[] {
   if (!(tol > 0)) return rings.slice();
   return rings.map((ring) => simplifyRing(ring, tol));
+}
+
+const CORNER_DOT_THRESHOLD = Math.cos((50 * Math.PI) / 180);
+
+function findCornerIndices(pts: readonly Px[], closed: boolean): number[] {
+  const n = closed ? pts.length - 1 : pts.length;
+  if (n < 3) return [];
+  const corners: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) continue;
+    const prev = pts[(i - 1 + n) % n]!;
+    const cur = pts[i]!;
+    const next = pts[(i + 1) % n]!;
+    const d1 = norm(sub(cur, prev));
+    const d2 = norm(sub(next, cur));
+    if (len(d1) === 0 || len(d2) === 0) continue;
+    if (dot(d1, d2) < CORNER_DOT_THRESHOLD) {
+      corners.push(i);
+    }
+  }
+  return corners;
 }
 
 function simplifyRing(ring: Ring, tol: number): Ring {
@@ -224,14 +245,88 @@ function simplifyRing(ring: Ring, tol: number): Ring {
   if (gap > 1e-6) pts.push(first);
   else pts[pts.length - 1] = first;
   if (pts.length < 4) return ring;
-  const prev = pts[pts.length - 2];
-  const next = pts[1];
-  const t = norm(sub(next, prev));
-  if (len(t) === 0) return ring;
-  const cubics = fitCubics(pts, tol, t, t);
+
+  const corners = findCornerIndices(pts, true);
+  let cubics: CubicSeg[] = [];
+  let startPt = first;
+
+  if (corners.length >= 2) {
+    // Rotate polyline so span 0 starts and ends on a sharp corner.
+    const n = pts.length - 1;
+    const c0 = corners[0]!;
+    startPt = pts[c0]!;
+    const rotated = pts.slice(c0, n).concat(pts.slice(0, c0), [startPt]);
+    const rotCorners = corners.map((c) => (c - c0 + n) % n);
+    rotCorners.push(n);
+    for (let k = 0; k < rotCorners.length - 1; k++) {
+      const span = rotated.slice(rotCorners[k]!, rotCorners[k + 1]! + 1);
+      if (span.length >= 2) {
+        cubics.push(...fitCubics(span, tol));
+      }
+    }
+  } else {
+    const prev = pts[pts.length - 2];
+    const next = pts[1];
+    const t = norm(sub(next, prev));
+    if (len(t) === 0) return ring;
+    cubics = fitCubics(pts, tol, t, t);
+  }
+
   const edges = ring.segs.length + (gap > 1e-6 ? 1 : 0);
   if (cubics.length === 0 || cubics.length >= edges) return ring;
-  return { start: first, segs: cubics };
+  return { start: startPt, segs: cubics };
+}
+
+/**
+ * Convert cubic segments in `rings` into native quadratic Bézier segments
+ * directly within `tol` (in the same units as `rings`, e.g. ~0.3 px).
+ * Reduces segment count dramatically vs. the kernel's old 1-twip (0.05 px) floor.
+ */
+export function fitNativeQuadratics(rings: readonly Ring[], tol: number): Ring[] {
+  const t = Math.max(1e-4, tol);
+  return rings.map((ring) => {
+    const segs: Seg[] = [];
+    let cur = ring.start;
+    for (const s of ring.segs) {
+      if (s.kind !== "C") {
+        segs.push(s);
+        cur = s.to;
+        continue;
+      }
+      const dx = s.to.x - 3 * s.c2.x + 3 * s.c1.x - cur.x;
+      const dy = s.to.y - 3 * s.c2.y + 3 * s.c1.y - cur.y;
+      const err = (Math.hypot(dx, dy) * Math.sqrt(3)) / 36;
+      // Same cubic-to-quadratic error bound as kernel/dcel/src/geom.rs
+      const n = Math.min(32, Math.max(1, Math.ceil(Math.cbrt(err / t))));
+      for (let i = 0; i < n; i++) {
+        const t0 = i / n;
+        const t1 = (i + 1) / n;
+        const sub = subCubic(cur, s.c1, s.c2, s.to, t0, t1);
+        const ctrl: Px = {
+          x: (3 * (sub[1].x + sub[2].x) - (sub[0].x + sub[3].x)) * 0.25,
+          y: (3 * (sub[1].y + sub[2].y) - (sub[0].y + sub[3].y)) * 0.25,
+        };
+        const to = i + 1 === n ? s.to : sub[3];
+        segs.push({ kind: "Q", c: ctrl, to });
+      }
+      cur = s.to;
+    }
+    return { start: ring.start, segs };
+  });
+}
+
+function subCubic(p0: Px, p1: Px, p2: Px, p3: Px, t0: number, t1: number): [Px, Px, Px, Px] {
+  const lrp = (a: Px, b: Px, u: number): Px => ({
+    x: a.x + (b.x - a.x) * u,
+    y: a.y + (b.y - a.y) * u,
+  });
+  const polar = (u: number, v: number, w: number): Px => {
+    const ab = lrp(p0, p1, u);
+    const bc = lrp(p1, p2, u);
+    const cd = lrp(p2, p3, u);
+    return lrp(lrp(ab, bc, v), lrp(bc, cd, v), w);
+  };
+  return [polar(t0, t0, t0), polar(t0, t0, t1), polar(t0, t1, t1), polar(t1, t1, t1)];
 }
 
 /** Flatten a run of kernel segments starting at `start` into a polyline (includes `start`). */

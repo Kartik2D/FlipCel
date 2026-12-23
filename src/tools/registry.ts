@@ -11,6 +11,7 @@ import { select } from "./select";
 import { directSelect } from "./direct-select";
 import { createPoints } from "./create-points";
 import { artisticText } from "./artistic-text";
+import { stamp3d } from "./stamp-3d";
 import { magnet } from "./magnet";
 import { magicMove } from "./magic-move";
 import { magicMorph } from "./magic-morph";
@@ -38,6 +39,7 @@ export { select } from "./select";
 export { directSelect } from "./direct-select";
 export { createPoints } from "./create-points";
 export { artisticText } from "./artistic-text";
+export { stamp3d } from "./stamp-3d";
 export { magnet } from "./magnet";
 export { magicMove } from "./magic-move";
 export { magicMorph } from "./magic-morph";
@@ -60,6 +62,7 @@ export const tools = [
   directSelect,
   createPoints,
   artisticText,
+  stamp3d,
   magnet,
   magicMove,
   magicMorph,

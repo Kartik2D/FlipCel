@@ -12,14 +12,70 @@ use crate::geom::*;
 
 pub(crate) fn slice(mut pieces: Vec<Piece>) -> Vec<Piece> {
     pieces.retain(|piece| piece.a != piece.b);
+    if !pieces.iter().any(|piece| piece.fresh) {
+        return dedupe(pieces);
+    }
+
+    // Fast path for incremental edits: keep untouched pieces strictly outside
+    // the dirty bounding box of current fresh pieces, pulling in any newly
+    // overlapped untouched pieces if a split expands the fresh bbox on a later pass.
+    let mut untouched: Vec<Piece> = Vec::new();
+    let mut active: Vec<Piece> = pieces;
+
     // Snap-rounding: a cut snapped to a twip can cross an edge the original
     // curve did not. Split pieces stay fresh and the sweep repeats until a
     // pass adds nothing, or four passes have run.
     for pass in 0..4 {
-        if !pieces.iter().any(|piece| piece.fresh) {
+        let (mut dx0, mut dy0, mut dx1, mut dy1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        let mut any_fresh = false;
+        for piece in &active {
+            if !piece.fresh {
+                continue;
+            }
+            any_fresh = true;
+            let b = seg_bounds(piece.a, piece.b, piece.ctrl);
+            dx0 = dx0.min(b.0);
+            dy0 = dy0.min(b.1);
+            dx1 = dx1.max(b.2);
+            dy1 = dy1.max(b.3);
+        }
+        if !any_fresh {
             break;
         }
-        let mut segs: Vec<Seg> = pieces
+        let pad = 4i32;
+        let dx0 = dx0.saturating_sub(pad);
+        let dy0 = dy0.saturating_sub(pad);
+        let dx1 = dx1.saturating_add(pad);
+        let dy1 = dy1.saturating_add(pad);
+
+        if pass == 0 {
+            let prev = std::mem::take(&mut active);
+            for piece in prev {
+                if piece.fresh {
+                    active.push(piece);
+                    continue;
+                }
+                let b = seg_bounds(piece.a, piece.b, piece.ctrl);
+                if b.2 < dx0 || b.0 > dx1 || b.3 < dy0 || b.1 > dy1 {
+                    untouched.push(piece);
+                } else {
+                    active.push(piece);
+                }
+            }
+        } else if !untouched.is_empty() {
+            // Pull in any untouched pieces that overlap the newly created fresh pieces.
+            let prev_untouched = std::mem::take(&mut untouched);
+            for piece in prev_untouched {
+                let b = seg_bounds(piece.a, piece.b, piece.ctrl);
+                if b.2 < dx0 || b.0 > dx1 || b.3 < dy0 || b.1 > dy1 {
+                    untouched.push(piece);
+                } else {
+                    active.push(piece);
+                }
+            }
+        }
+
+        let mut segs: Vec<Seg> = active
             .into_iter()
             .map(|piece| Seg {
                 bounds: seg_bounds(piece.a, piece.b, piece.ctrl),
@@ -32,12 +88,14 @@ pub(crate) fn slice(mut pieces: Vec<Piece>) -> Vec<Piece> {
         // the two edges as two edges.
         sweep(&mut segs, pass == 0);
         let split = segs.iter().any(|seg| !seg.splits.is_empty());
-        pieces = emit_all(&segs);
+        active = emit_all(&segs);
         if !split {
             break;
         }
     }
-    dedupe(pieces)
+    let mut out = untouched;
+    out.extend(dedupe(active));
+    out
 }
 
 fn sweep(segs: &mut [Seg], graze: bool) {
