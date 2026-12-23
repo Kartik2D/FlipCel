@@ -71,32 +71,32 @@
                 /* Flat chrome — no 3D lip / drawn borders. */
                 --flipcel-block-border-width: 0px;
                 /* App-wide chrome — edit these two: */
-                --flipcel-block-face-padding: 8px;
+                --flipcel-block-face-padding: 5px;
                 --flipcel-radius: 4px;
                 /* Shell can go tight; content keeps a softer floor. */
-                --flipcel-content-radius: max(6px, var(--flipcel-radius));
+                --flipcel-content-radius: max(5px, var(--flipcel-radius));
                 --flipcel-block-radius: calc(
                     var(--flipcel-radius) + var(--flipcel-block-face-padding)
                 );
-                --flipcel-flat-button-padding: 5px 8px;
-                --flipcel-flat-button-large-padding: 11px 14px;
-                --flipcel-flat-button-large-font-size: 13px;
+                --flipcel-flat-button-padding: 4px 7px;
+                --flipcel-flat-button-large-padding: 9px 12px;
+                --flipcel-flat-button-large-font-size: 12.5px;
                 --flipcel-block-font-size: 11px;
-                --flipcel-title-size: 13px;
-                --flipcel-line-height: 1.25;
+                --flipcel-title-size: 11.5px;
+                --flipcel-line-height: 1.2;
                 --flipcel-letter-spacing: -0.011em;
-                --flipcel-space-1: 4px;
-                --flipcel-space-2: 8px;
-                --flipcel-space-3: 12px;
-                --flipcel-block-resize-hit: 20px;
-                --flipcel-scrollbar-size: 6px;
+                --flipcel-space-1: 3px;
+                --flipcel-space-2: 5px;
+                --flipcel-space-3: 8px;
+                --flipcel-block-resize-hit: 18px;
+                --flipcel-scrollbar-size: 5px;
             }
 
             /* Slab (default): dark flat chrome. */
             :root,
             html[data-theme="slab"] {
-                --flipcel-app-bg: #121212;
-                --flipcel-canvas-bg: #1a1a1a;
+                --flipcel-app-bg: #000000;
+                --flipcel-canvas-bg: #000000;
                 --flipcel-panel-surface: #383838;
                 --flipcel-panel-depth: #070707;
                 --flipcel-panel-inset-bg: #2a2a2a;
@@ -161,8 +161,8 @@
 
             /* Light Slab: light flat chrome. */
             html[data-theme="light-slab"] {
-                --flipcel-app-bg: #9a9a9a;
-                --flipcel-canvas-bg: #cfcfcf;
+                --flipcel-app-bg: #8a8a8a;
+                --flipcel-canvas-bg: #b0b0b0;
                 --flipcel-panel-surface: #e6e6e6;
                 --flipcel-panel-depth: #a3a3a3;
                 --flipcel-panel-inset-bg: #d4d4d4;
@@ -643,7 +643,7 @@
             }
 
         </style>
-      <script type="module" crossorigin src="./assets/index-C3W7zqkD.js"></script>
+      <script type="module" crossorigin src="./assets/index-Dg9ftdLx.js"></script>
     </head>
     <body>
         <div id="canvas-container">
@@ -671,7 +671,7 @@
         <flipcel-library-panel id="library-panel" draggable resizable style="--panel-top: 24%; --panel-right: 1%; display: none;"></flipcel-library-panel>
         <flipcel-layers-panel id="layers-panel" draggable resizable style="--panel-bottom: 2%; --panel-left: 1%; display: none;"></flipcel-layers-panel>
         <flipcel-layer-fx-panel id="layer-fx-panel" draggable resizable style="display: none;"></flipcel-layer-fx-panel>
-        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(75% - 120px); --panel-left: calc(var(--flipcel-dock-left, 0px) + 12px);"></flipcel-wheel-panel>
+        <flipcel-wheel-panel id="wheel-panel" draggable style="--panel-top: calc(var(--flipcel-dock-top, 0px) + (100vh - var(--flipcel-dock-top, 0px) - var(--flipcel-dock-bottom, 0px)) / 2 - 120px); --panel-left: calc(var(--flipcel-dock-left, 0px) - 12px);"></flipcel-wheel-panel>
         <flipcel-functions-panel id="functions-panel"></flipcel-functions-panel>
         <flipcel-magic-move-popup id="magic-move-popup"></flipcel-magic-move-popup>
         <flipcel-magic-morph-popup id="magic-morph-popup"></flipcel-magic-morph-popup>
@@ -679,9 +679,10 @@
         <flipcel-symbol-instance-popup id="symbol-instance-popup" style="display: none;"></flipcel-symbol-instance-popup>
         <flipcel-godot-export-popup id="godot-export-popup" style="display: none;"></flipcel-godot-export-popup>
         <flipcel-svg-export-popup id="svg-export-popup" style="display: none;"></flipcel-svg-export-popup>
+        <flipcel-glb-export-popup id="glb-export-popup" style="display: none;"></flipcel-glb-export-popup>
         <flipcel-image-import-popup id="image-import-popup" draggable resizable style="display: none;"></flipcel-image-import-popup>
-        <flipcel-generate-image-popup id="generate-image-popup" style="display: none;"></flipcel-generate-image-popup>
         <flipcel-svg-import-popup id="svg-import-popup" style="display: none;"></flipcel-svg-import-popup>
+        <flipcel-blender-import-popup id="blender-import-popup" style="display: none;"></flipcel-blender-import-popup>
         <flipcel-startup-panel id="startup-panel" draggable style="display: none;"></flipcel-startup-panel>
 
     </body>
