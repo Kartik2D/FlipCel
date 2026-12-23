@@ -4,7 +4,6 @@ import {
   themeModeStore,
   wheelFrictionStore,
   wheelDirectionStore,
-  aliasFixStore,
   THEME_OPTIONS,
   THEMES,
   WHEEL_FRICTION_OPTIONS,
@@ -23,7 +22,6 @@ export class FlipCelUniversalPanel extends FloatingPanel {
   private themeMode = new StoreController(this, themeModeStore);
   private wheelFriction = new StoreController(this, wheelFrictionStore);
   private wheelDirection = new StoreController(this, wheelDirectionStore);
-  private aliasFix = new StoreController(this, aliasFixStore);
 
   static styles = css`
     ${FloatingPanel.styles}
@@ -173,19 +171,6 @@ export class FlipCelUniversalPanel extends FloatingPanel {
                   `,
                 )}
               </flipcel-scroll-strip>
-            </flipcel-panel-section>
-
-            <flipcel-panel-section title="Alias Fix" data-interactive>
-              <div class="toggle">
-                <span>Enable alias fix</span>
-                <input
-                  type="checkbox"
-                  .checked=${this.aliasFix.value}
-                  @change=${(e: Event) => {
-                    aliasFixStore.set((e.target as HTMLInputElement).checked);
-                  }}
-                />
-              </div>
             </flipcel-panel-section>
       `,
     );

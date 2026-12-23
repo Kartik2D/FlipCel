@@ -88,6 +88,28 @@ fn ctrl_of(has_ctrl: bool, cx: i32, cy: i32) -> Option<(i32, i32)> {
 }
 
 #[wasm_bindgen]
+pub struct WasmMesh {
+    positions: Vec<f32>,
+    fills: Vec<u32>,
+    indices: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl WasmMesh {
+    pub fn positions(&self) -> Vec<f32> {
+        self.positions.clone()
+    }
+
+    pub fn fills(&self) -> Vec<u32> {
+        self.fills.clone()
+    }
+
+    pub fn indices(&self) -> Vec<u32> {
+        self.indices.clone()
+    }
+}
+
+#[wasm_bindgen]
 pub struct VectorMap {
     map: Map,
 }
@@ -332,6 +354,17 @@ impl VectorMap {
             return Vec::new();
         }
         pack_rings(&rings)
+    }
+
+    /// Crack-free triangle mesh for GPU MSAA rendering. `tol_px` is max curve
+    /// chord error in CSS pixels.
+    pub fn tessellate(&self, tol_px: f32) -> WasmMesh {
+        let mesh = self.map.tessellate((tol_px.max(1e-3) as f64) * TWIPS_PER_PX as f64);
+        WasmMesh {
+            positions: mesh.positions,
+            fills: mesh.fills,
+            indices: mesh.indices,
+        }
     }
 
     /// Every edge in pixels: `ax, ay, bx, by, hasCtrl, cx, cy`.

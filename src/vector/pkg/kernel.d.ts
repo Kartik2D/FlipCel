@@ -82,6 +82,11 @@ export class VectorMap {
     splitOffFills(fills: Uint32Array | number[]): VectorMap;
     splitOff(rings: Int32Array | number[]): VectorMap;
     stamp(other: VectorMap, xf: Float64Array | number[]): void;
+    /**
+     * Crack-free triangle mesh for GPU MSAA rendering. `tol_px` is max curve
+     * chord error in CSS pixels.
+     */
+    tessellate(tol_px: number): WasmMesh;
     toBytes(): Uint8Array;
     /**
      * `[a, b, c, d, e, f]` with `e`, `f` in twips.
@@ -98,6 +103,15 @@ export class VectorMap {
     verts(): Float32Array;
 }
 
+export class WasmMesh {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    fills(): Uint32Array;
+    indices(): Uint32Array;
+    positions(): Float32Array;
+}
+
 /**
  * Boolean of two packed ring sets. `op`: 0 union, 1 intersect, 2 subtract, 3 xor.
  */
@@ -108,6 +122,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_vectormap_free: (a: number, b: number) => void;
+    readonly __wbg_wasmmesh_free: (a: number, b: number) => void;
     readonly regionOp: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly vectormap_bounds: (a: number) => [number, number];
     readonly vectormap_clone: (a: number) => number;
@@ -138,11 +153,15 @@ export interface InitOutput {
     readonly vectormap_splitOffFace: (a: number, b: number, c: number) => number;
     readonly vectormap_splitOffFills: (a: number, b: number, c: number) => number;
     readonly vectormap_stamp: (a: number, b: number, c: number, d: number) => void;
+    readonly vectormap_tessellate: (a: number, b: number) => number;
     readonly vectormap_toBytes: (a: number) => [number, number];
     readonly vectormap_transform: (a: number, b: number, c: number) => void;
     readonly vectormap_vertTwips: (a: number) => [number, number];
     readonly vectormap_vertexCount: (a: number) => number;
     readonly vectormap_verts: (a: number) => [number, number];
+    readonly wasmmesh_fills: (a: number) => [number, number];
+    readonly wasmmesh_indices: (a: number) => [number, number];
+    readonly wasmmesh_positions: (a: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

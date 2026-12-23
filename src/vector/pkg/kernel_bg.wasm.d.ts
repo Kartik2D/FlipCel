@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_vectormap_free: (a: number, b: number) => void;
+export const __wbg_wasmmesh_free: (a: number, b: number) => void;
 export const regionOp: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const vectormap_bounds: (a: number) => [number, number];
 export const vectormap_clone: (a: number) => number;
@@ -32,11 +33,15 @@ export const vectormap_splitOff: (a: number, b: number, c: number) => number;
 export const vectormap_splitOffFace: (a: number, b: number, c: number) => number;
 export const vectormap_splitOffFills: (a: number, b: number, c: number) => number;
 export const vectormap_stamp: (a: number, b: number, c: number, d: number) => void;
+export const vectormap_tessellate: (a: number, b: number) => number;
 export const vectormap_toBytes: (a: number) => [number, number];
 export const vectormap_transform: (a: number, b: number, c: number) => void;
 export const vectormap_vertTwips: (a: number) => [number, number];
 export const vectormap_vertexCount: (a: number) => number;
 export const vectormap_verts: (a: number) => [number, number];
+export const wasmmesh_fills: (a: number) => [number, number];
+export const wasmmesh_indices: (a: number) => [number, number];
+export const wasmmesh_positions: (a: number) => [number, number];
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;

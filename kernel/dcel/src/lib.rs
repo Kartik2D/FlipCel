@@ -10,8 +10,10 @@ mod geom;
 mod io;
 mod morph;
 mod slice;
+mod tess;
 
 pub use geom::{P, cubic_to_quads};
+pub use tess::Mesh;
 
 use build::{Labeled, assemble, overlay, partition, ray_left};
 use geom::*;

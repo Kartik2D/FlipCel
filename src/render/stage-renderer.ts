@@ -61,6 +61,7 @@ import type { SelectionHandle } from "./selection-types";
 import { cloneFxEntry, type LayerFxEntry } from "./fx/types";
 import { computeFxWorldPadding, expandBuiltinPasses } from "./fx/builtins";
 import { LayerFxProcessor, shaderTimeDependencies, type FxPassInput } from "./fx/fx-processor";
+import { GlVectorRenderer } from "./gl-vector-renderer";
 import {
   overlappedTileRange,
   visibleTileRange,
@@ -363,7 +364,6 @@ export class StageRenderer {
   private ghostOutline = true;
   private ghostOutlineWidth = 6;
   private backdrop: { below: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }>; above: Array<{ json: string; xf: Affine; elapsed: SymbolPlayback }> } | null = null;
-  private aliasFix = true;
   /** Bumped when symbol definitions change (instance bounds depend on them). */
   private symbolEpoch = 0;
   private onAfterRender: (() => void) | null = null;
@@ -371,6 +371,7 @@ export class StageRenderer {
   private tileRect: TileRect | null = null;
   private tileScratch: HTMLCanvasElement | null = null;
   private tileScratchCtx: CanvasRenderingContext2D | null = null;
+  private glVector = new GlVectorRenderer();
 
   constructor(canvas: HTMLCanvasElement, config: CanvasConfig) {
     this.canvas = canvas;
@@ -459,11 +460,6 @@ export class StageRenderer {
 
   getLayerPlayback(layerId: string): SymbolPlayback {
     return this.layerPlayback.get(layerId) ?? { elapsed: 0 };
-  }
-
-  setAliasFixEnabled(enabled: boolean): void {
-    this.aliasFix = enabled;
-    this.requestRender();
   }
 
   setAfterRenderCallback(cb: (() => void) | null): void {
@@ -2071,7 +2067,7 @@ export class StageRenderer {
     }
 
     const timeKey = `${usesTime ? time : ""}|${usesFrame ? frame : ""}`;
-    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${contentKey}|${passKey}|ol${outlineCacheKey(layer.fx)}`;
+    return `${stageW}x${stageH}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|${timeKey}|${contentKey}|${passKey}|ol${outlineCacheKey(layer.fx)}`;
   }
 
   private drawCachedLayerWithFx(
@@ -2346,24 +2342,32 @@ export class StageRenderer {
     return rings;
   }
 
-  private drawArt(ctx: CanvasRenderingContext2D, art: VectorLayer, zoom: number, alpha: number, tint: string | null = null): void {
-    const faces = art.faces();
-    if (faces.length === 0) return;
-    const prevAlpha = ctx.globalAlpha;
+  private drawArt(ctx: CanvasRenderingContext2D, art: VectorLayer, _zoom: number, alpha: number, tint: string | null = null): void {
+    if (art.isEmpty()) return;
+    const bounds = art.bounds();
+    if (!bounds) return;
+    const t = ctx.getTransform();
+    const m: Affine = [t.a, t.b, t.c, t.d, t.e, t.f];
+    const dev = transformBounds(bounds, m);
+    if (!dev) return;
+    const pad = 2;
+    const x0 = Math.max(0, Math.floor(dev.x) - pad);
+    const y0 = Math.max(0, Math.floor(dev.y) - pad);
+    const x1 = Math.min(ctx.canvas.width, Math.ceil(dev.x + dev.width) + pad);
+    const y1 = Math.min(ctx.canvas.height, Math.ceil(dev.y + dev.height) + pad);
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w <= 0 || h <= 0) return;
+    const devScale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]), 0.0625);
+    const lod = Math.pow(2, Math.floor(Math.log2(devScale)));
+    const tolPx = 0.25 / lod;
+    const resolved = this.glVector.render(art, this.palette, m, x0, y0, w, h, tolPx, tint);
+    if (!resolved) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = alpha;
-    const hairline = this.aliasFix ? 0.8 / zoom : 0;
-    for (const f of faces) {
-      const color = tint ?? this.palette.colorOf(f.fill) ?? "#000000";
-      ctx.fillStyle = color;
-      ctx.fill(f.path, "evenodd");
-      if (hairline > 0 && !tint) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = hairline;
-        ctx.lineJoin = "round";
-        ctx.stroke(f.path);
-      }
-    }
-    ctx.globalAlpha = prevAlpha;
+    ctx.drawImage(resolved, 0, 0, w, h, x0, y0, w, h);
+    ctx.restore();
   }
 
   private symbolScratch: HTMLCanvasElement[] = [];
@@ -2498,7 +2502,7 @@ export class StageRenderer {
     const nested = !!inst || l.json.includes('"symbol":');
     const anim = nested ? `@${this.symbolEpoch}:${playbackStamp(l.playback)}` : "";
     const timeKey = `${usesTime ? this.timelineTime : ""}|${usesFrame ? this.timelineFrame : ""}`;
-    return `${l.contentId}|${instKey}${anim}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|a${this.aliasFix ? 1 : 0}|${timeKey}|${passKey}|ol${outlineCacheKey(l.fx)}`;
+    return `${l.contentId}|${instKey}${anim}|${rx},${ry},${pw}x${ph}@${scale}|p${this.palette.getVersion()}|${timeKey}|${passKey}|ol${outlineCacheKey(l.fx)}`;
   }
 
   /** Rasterize one symbol layer in local space, run its FX, and blit through `m`. */

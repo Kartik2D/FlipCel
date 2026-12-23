@@ -15,7 +15,6 @@ import {
   THEME_STORAGE_KEY,
   WHEEL_DIRECTION_OPTIONS,
   WHEEL_FRICTION_OPTIONS,
-  aliasFixStore,
   autoHoldStore,
   brushSizeIndicatorStore,
   SNAP_TOLERANCE_DEFAULT,
@@ -68,7 +67,6 @@ export interface ClientSettings {
   onionSkin: boolean;
   autoHold: boolean;
   realTimeLock: boolean;
-  aliasFix: boolean;
   brushSizeIndicator: boolean;
   pixelResScale: number;
 }
@@ -156,7 +154,6 @@ export function defaultClientSettings(): ClientSettings {
     onionSkin: true,
     autoHold: true,
     realTimeLock: false,
-    aliasFix: false,
     brushSizeIndicator: true,
     pixelResScale: 1,
   };
@@ -186,7 +183,6 @@ function collectClientSettings(): ClientSettings {
     onionSkin: onionSkinStore.get(),
     autoHold: autoHoldStore.get(),
     realTimeLock: realTimeLockStore.get(),
-    aliasFix: aliasFixStore.get(),
     brushSizeIndicator: brushSizeIndicatorStore.get(),
     pixelResScale: pixelResScaleStore.get(),
   };
@@ -238,7 +234,6 @@ function applyClientSettings(raw: unknown): void {
   if (typeof s.onionSkin === "boolean") onionSkinStore.set(s.onionSkin);
   if (typeof s.autoHold === "boolean") autoHoldStore.set(s.autoHold);
   if (typeof s.realTimeLock === "boolean") realTimeLockStore.set(s.realTimeLock);
-  if (typeof s.aliasFix === "boolean") aliasFixStore.set(s.aliasFix);
   if (typeof s.brushSizeIndicator === "boolean") {
     brushSizeIndicatorStore.set(s.brushSizeIndicator);
   }
@@ -298,7 +293,6 @@ for (const store of [
   onionSkinStore,
   autoHoldStore,
   realTimeLockStore,
-  aliasFixStore,
   brushSizeIndicatorStore,
   pixelResScaleStore,
 ]) {

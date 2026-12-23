@@ -307,6 +307,12 @@ export interface Face {
   path: Path2D;
 }
 
+export interface LayerMesh {
+  positions: Float32Array;
+  fills: Uint32Array;
+  indices: Uint32Array;
+}
+
 export interface KernelEdge {
   a: Px;
   b: Px;
@@ -329,6 +335,7 @@ export class VectorLayer {
   map: VectorMap;
   private facesCache: Face[] | null = null;
   private facesDigest: bigint | null = null;
+  private meshCache: { digest: bigint; tolPx: number; mesh: LayerMesh } | null = null;
   private cachedDigest: bigint | null = null;
 
   constructor(map: VectorMap = new VectorMap()) {
@@ -342,6 +349,7 @@ export class VectorLayer {
   free(): void {
     this.map.free();
     this.facesCache = null;
+    this.meshCache = null;
     this.cachedDigest = null;
   }
 
@@ -378,6 +386,7 @@ export class VectorLayer {
 
   invalidate(): void {
     this.facesCache = null;
+    this.meshCache = null;
     this.cachedDigest = null;
   }
 
@@ -619,6 +628,23 @@ export class VectorLayer {
     this.facesCache = faces;
     this.facesDigest = d;
     return faces;
+  }
+
+  /** Crack-free triangle mesh in CSS pixels, cached by `(digest, tolPx)`. */
+  mesh(tolPx: number): LayerMesh {
+    const d = this.digest();
+    if (this.meshCache && this.meshCache.digest === d && this.meshCache.tolPx === tolPx) {
+      return this.meshCache.mesh;
+    }
+    const raw = this.map.tessellate(tolPx);
+    const mesh: LayerMesh = {
+      positions: raw.positions(),
+      fills: raw.fills(),
+      indices: raw.indices(),
+    };
+    raw.free();
+    this.meshCache = { digest: d, tolPx, mesh };
+    return mesh;
   }
 }
 

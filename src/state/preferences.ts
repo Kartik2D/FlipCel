@@ -419,7 +419,6 @@ export const snapStore = new Store<SnapSettings>(
 export const onionSkinStore = new Store<boolean>(true);
 export const autoHoldStore = new Store<boolean>(true);
 export const realTimeLockStore = new Store<boolean>(false);
-export const aliasFixStore = new Store<boolean>(false);
 export const brushSizeIndicatorStore = new Store<boolean>(true);
 
 export const PIXEL_RES_MIN = 1;

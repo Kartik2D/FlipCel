@@ -347,6 +347,16 @@ export class VectorMap {
         wasm.vectormap_stamp(this.__wbg_ptr, other.__wbg_ptr, ptr0, len0);
     }
     /**
+     * Crack-free triangle mesh for GPU MSAA rendering. `tol_px` is max curve
+     * chord error in CSS pixels.
+     * @param {number} tol_px
+     * @returns {WasmMesh}
+     */
+    tessellate(tol_px) {
+        const ret = wasm.vectormap_tessellate(this.__wbg_ptr, tol_px);
+        return WasmMesh.__wrap(ret);
+    }
+    /**
      * @returns {Uint8Array}
      */
     toBytes() {
@@ -393,6 +403,53 @@ export class VectorMap {
     }
 }
 if (Symbol.dispose) VectorMap.prototype[Symbol.dispose] = VectorMap.prototype.free;
+
+export class WasmMesh {
+    static __wrap(ptr) {
+        const obj = Object.create(WasmMesh.prototype);
+        obj.__wbg_ptr = ptr;
+        WasmMeshFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmMeshFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmmesh_free(ptr, 0);
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    fills() {
+        const ret = wasm.wasmmesh_fills(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Uint32Array}
+     */
+    indices() {
+        const ret = wasm.wasmmesh_indices(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    positions() {
+        const ret = wasm.wasmmesh_positions(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+}
+if (Symbol.dispose) WasmMesh.prototype[Symbol.dispose] = WasmMesh.prototype.free;
 
 /**
  * Boolean of two packed ring sets. `op`: 0 union, 1 intersect, 2 subtract, 3 xor.
@@ -447,6 +504,9 @@ function __wbg_get_imports() {
 const VectorMapFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_vectormap_free(ptr, 1));
+const WasmMeshFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmmesh_free(ptr, 1));
 
 function _assertClass(instance, klass) {
     if (!(instance instanceof klass)) {

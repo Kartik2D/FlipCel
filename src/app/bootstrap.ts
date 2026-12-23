@@ -122,7 +122,6 @@ import {
   STAGE_LAYER_ID,
   THEMES,
   generateLayerId,
-  aliasFixStore,
   brushSizeIndicatorStore,
   pixelResScaleStore,
   paintSizeScale,
@@ -1151,9 +1150,6 @@ class App {
       this.applyTheme(mode);
     });
 
-    aliasFixStore.subscribeImmediate((enabled) => {
-      this.renderer.setAliasFixEnabled(enabled);
-    });
     brushSizeIndicatorStore.subscribeImmediate((enabled) => {
       this.feedbackLayer.setBrushSizeIndicatorEnabled(enabled);
     });
