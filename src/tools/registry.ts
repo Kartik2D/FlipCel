@@ -3,7 +3,7 @@
  * Controllers (select / direct-select / etc.) live under editing/; tool modules
  * register hotkeys, icons, and settings schemas for the UI.
  */
-import type { InferSettings, SettingsSchema } from "./types";
+import type { InferSettings, SettingsSchema, ToolTouchPolicy } from "./types";
 import { brush } from "./brush";
 import { lasso } from "./lasso";
 import { shape } from "./shape";
@@ -29,6 +29,7 @@ export type {
   InferSettings,
   ToolContext,
   ToolDefinition,
+  ToolTouchPolicy,
 } from "./types";
 
 export { brush } from "./brush";
@@ -124,3 +125,27 @@ export function buildDefaultSettings(): Record<ToolId, Record<string, unknown>> 
 export type AllToolSettings = {
   [T in (typeof tools)[number] as T["id"]]: InferSettings<T["settings"]>;
 };
+
+const DEFAULT_TOUCH_POLICIES: Record<ToolId, ToolTouchPolicy> = {
+  brush: { tap: "ignore", dragStart: "current", touchDrag: "tool" },
+  lasso: { tap: "ignore", dragStart: "current", touchDrag: "tool" },
+  pan: { tap: "ignore", dragStart: "current", touchDrag: "tool" },
+  select: { tap: "commit", dragStart: "origin", touchDrag: "pan-or-tool" },
+  "direct-select": { tap: "commit", dragStart: "origin", touchDrag: "pan-or-tool" },
+  shape: { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  offset: { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  fill: { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  "create-points": { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  "artistic-text": { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  "stamp-3d": { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  "magic-move": { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  "magic-morph": { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+  eyedropper: { tap: "commit", dragStart: "origin", touchDrag: "tool" },
+};
+
+/** Resolve the declarative touch gesture contract for a tool. */
+export function getToolTouchPolicy(id: ToolId): ToolTouchPolicy {
+  const base = DEFAULT_TOUCH_POLICIES[id];
+  const override = getTool(id)?.touchPolicy;
+  return override ? { ...base, ...override } : base;
+}

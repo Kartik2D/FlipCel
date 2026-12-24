@@ -234,6 +234,18 @@ export class Block extends LitElement {
     const blockEl = this.renderRoot.querySelector(".block");
     const faceEl = this.renderRoot.querySelector(".face");
 
+    // On touch, don't hijack scrolling inside a scrollable panel face —
+    // require dragging from the title bar / [data-drag-handle] instead.
+    if (
+      e.pointerType === "touch" &&
+      faceEl instanceof HTMLElement &&
+      path.includes(faceEl) &&
+      (faceEl.scrollHeight > faceEl.clientHeight + 2 ||
+        faceEl.scrollWidth > faceEl.clientWidth + 2)
+    ) {
+      return false;
+    }
+
     for (const el of path) {
       if (el === blockEl || el === faceEl) return true;
       if (el === this) return true;

@@ -170,6 +170,19 @@ export class FlipCelLayersPanel extends FloatingPanel {
       --layers-side-width: 254px;
     }
 
+    @media (max-width: 640px) {
+      :host {
+        --layers-side-width: clamp(144px, 40vw, 210px);
+      }
+    }
+
+    @media (pointer: coarse) {
+      :host {
+        --layers-row-size: 28px;
+        --layers-control-size: 24px;
+      }
+    }
+
     /* Full-width footer: frame scale slider on left, scrubber-aligned scrollbar on right. */
     .panel-footer {
       height: auto;
@@ -540,8 +553,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
     anchor: number;
     startX: number;
     startY: number;
-    mode: "tap" | "select" | "hold";
-    pointerId?: number;
+    lastX: number;
+    lastY: number;
+    mode: "tap" | "select" | "hold" | "pan";
+    pointerId: number;
+    pointerType: string;
     /** Locked rows: playhead navigate only — no range select. */
     lockedNav?: boolean;
     /** Add-to-selection modifier was held at pointer-down. */
@@ -551,7 +567,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private selectionExpandBase: LayersFrameSelection | null = null;
   private cellLongPressTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly cellLongPressMs = 400;
-  private readonly cellTouchPanSlopPx = 8;
+  private readonly cellTouchPanSlopPx = 12;
   /** Live duplicate preview while dragging from the frame-actions popover. */
   private duplicatePlacement: {
     layerIds: string[];
@@ -780,11 +796,18 @@ export class FlipCelLayersPanel extends FloatingPanel {
     }
     const rect = el.getBoundingClientRect();
     const margin = 8;
-    const popW = 210;
-    const popH = 44;
+    const popEl = this.renderRoot.querySelector<HTMLElement>(".frame-actions-fixed");
+    const popRect = popEl?.getBoundingClientRect();
+    const popW =
+      popRect && popRect.width > 0
+        ? popRect.width
+        : Math.min(340, Math.max(160, window.innerWidth - margin * 2));
+    const popH = popRect && popRect.height > 0 ? popRect.height : 44;
     let x = rect.left + rect.width / 2;
     let y = rect.top - 4;
-    x = Math.max(margin + popW / 2, Math.min(window.innerWidth - margin - popW / 2, x));
+    const minX = margin + popW / 2;
+    const maxX = window.innerWidth - margin - popW / 2;
+    x = minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : window.innerWidth / 2;
     y = Math.max(margin + popH, Math.min(window.innerHeight - margin, y));
     const next = { x, y };
     if (
@@ -1347,7 +1370,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   protected firstUpdated() {
     this.style.setProperty("--frame-cell-w", `${this.frameCellW}px`);
-    this.bindLayersTouchListeners();
     this.setupFramesResizeObserver();
     this.syncTimelineStrip();
   }
@@ -1382,9 +1404,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     // Duration and frame changes move the strip's ruler/flag; scrolling is
     // handled by the viewport's @scroll listener.
     this.syncTimelineStrip();
-
-    // Re-bind touch listeners if the wrap was recreated.
-    this.bindLayersTouchListeners();
 
     void this.updateComplete.then(() => this.syncFrameActionsAnchor());
 
@@ -1437,12 +1456,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     return this.renderRoot.querySelector<HTMLElement>(".layer-scroll");
   }
 
-  private layerScrollWrapEl(): HTMLElement | null {
-    return this.renderRoot.querySelector<HTMLElement>(".layer-scroll-wrap");
-  }
-
-  /** One-finger touch pan: last point in client coords. */
-  private touchPan: { lastX: number; lastY: number; pointerId?: number } | null =
+  /** One-finger touch pan started outside frame cells (e.g. layer list / empty strip). */
+  private wrapTouchPan: { pointerId: number; lastX: number; lastY: number } | null =
     null;
   /**
    * Apple Pencil tap that may need a synthetic click. iPadOS often delivers
@@ -1454,8 +1469,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     y: number;
     clicked: boolean;
   } | null = null;
-  /** Wrap element currently holding non-passive touch listeners. */
-  private layersTouchWrap: HTMLElement | null = null;
 
   /**
    * Scroll layers (dy) and frames (dx). Returns true if either axis moved.
@@ -1495,12 +1508,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     }
   }
 
-  /** True while a touch long-press has armed frame-range selection. */
-  private isTouchSelecting(): boolean {
-    const mode = this.cellDrag?.mode;
-    return mode === "select" || mode === "tap";
-  }
-
   /**
    * Apply vertical delta to the layer list and horizontal delta to the
    * frames strip in one gesture (trackpad diagonals, shift+wheel, etc.).
@@ -1532,76 +1539,61 @@ export class FlipCelLayersPanel extends FloatingPanel {
     }
   };
 
-  private onLayersTouchStart = (e: TouchEvent) => {
-    if (e.touches.length !== 1) {
-      // Multi-touch: cancel pending hold / pan; pinch not used here.
-      this.clearCellLongPress();
-      this.touchPan = null;
-      return;
-    }
-    // Don't steal pans while Move/Duplicate drag or an armed selection is active.
+  private onLayersWrapPointerDown = (e: PointerEvent) => {
+    if (e.pointerType !== "touch") return;
     if (
+      this.cellDrag ||
+      this.rowDrag ||
       this.frameActionDrag ||
       this.duplicatePlacement ||
       this.movePlacement ||
-      this.isTouchSelecting()
+      this.audioDrag ||
+      this.scrubbing
     ) {
-      this.touchPan = null;
       return;
     }
-    const t = e.touches[0];
-    this.touchPan = { lastX: t.clientX, lastY: t.clientY };
+    const top = e.composedPath().find((n): n is Element => n instanceof Element);
+    if (
+      top?.closest(
+        "button, input, textarea, select, .layer-drag-handle, .audio-clip, flipcel-scrollbar",
+      )
+    ) {
+      return;
+    }
+    this.clearWrapTouchPan();
+    this.wrapTouchPan = {
+      pointerId: e.pointerId,
+      lastX: e.clientX,
+      lastY: e.clientY,
+    };
+    window.addEventListener("pointermove", this.onWrapTouchPanMove);
+    window.addEventListener("pointerup", this.onWrapTouchPanEnd);
+    window.addEventListener("pointercancel", this.onWrapTouchPanEnd);
   };
 
-  private onLayersTouchMove = (e: TouchEvent) => {
-    if (e.touches.length !== 1) {
-      this.touchPan = null;
-      return;
-    }
-    // Selection / action drags own the gesture.
-    if (
-      this.frameActionDrag ||
-      this.duplicatePlacement ||
-      this.movePlacement ||
-      this.isTouchSelecting()
-    ) {
-      this.touchPan = null;
-      return;
-    }
-
-    const t = e.touches[0];
-    if (!this.touchPan) {
-      this.touchPan = { lastX: t.clientX, lastY: t.clientY };
-      return;
-    }
-
-    // Movement cancels a pending long-press and pans instead.
-    if (this.cellDrag?.mode === "hold") {
-      const holdDx = t.clientX - this.cellDrag.startX;
-      const holdDy = t.clientY - this.cellDrag.startY;
-      if (Math.hypot(holdDx, holdDy) >= this.cellTouchPanSlopPx) {
-        this.clearCellLongPress();
-        this.cellDrag = null;
-        this.touchPan = { lastX: t.clientX, lastY: t.clientY };
-        this.requestUpdate();
-      } else {
-        return;
-      }
-    }
-
-    const dx = this.touchPan.lastX - t.clientX;
-    const dy = this.touchPan.lastY - t.clientY;
-    this.touchPan = { lastX: t.clientX, lastY: t.clientY };
+  private onWrapTouchPanMove = (e: PointerEvent) => {
+    const pan = this.wrapTouchPan;
+    if (!pan || e.pointerId !== pan.pointerId) return;
+    const dx = pan.lastX - e.clientX;
+    const dy = pan.lastY - e.clientY;
+    pan.lastX = e.clientX;
+    pan.lastY = e.clientY;
     if (dx !== 0 || dy !== 0) {
       this.applyLayersScroll(dx, dy);
-      e.preventDefault();
-      e.stopPropagation();
     }
   };
 
-  private onLayersTouchEnd = () => {
-    this.touchPan = null;
+  private onWrapTouchPanEnd = (e: PointerEvent) => {
+    if (!this.wrapTouchPan || e.pointerId !== this.wrapTouchPan.pointerId) return;
+    this.clearWrapTouchPan();
   };
+
+  private clearWrapTouchPan() {
+    this.wrapTouchPan = null;
+    window.removeEventListener("pointermove", this.onWrapTouchPanMove);
+    window.removeEventListener("pointerup", this.onWrapTouchPanEnd);
+    window.removeEventListener("pointercancel", this.onWrapTouchPanEnd);
+  }
 
   /**
    * html/body use touch-action: none so the canvas doesn't scroll. iPadOS
@@ -1652,28 +1644,29 @@ export class FlipCelLayersPanel extends FloatingPanel {
     });
   };
 
-  private bindLayersTouchListeners() {
-    const wrap = this.layerScrollWrapEl();
-    if (!wrap || this.layersTouchWrap === wrap) return;
-    this.unbindLayersTouchListeners();
-    const opts: AddEventListenerOptions = { passive: false };
-    wrap.addEventListener("touchstart", this.onLayersTouchStart, opts);
-    wrap.addEventListener("touchmove", this.onLayersTouchMove, opts);
-    wrap.addEventListener("touchend", this.onLayersTouchEnd, opts);
-    wrap.addEventListener("touchcancel", this.onLayersTouchEnd, opts);
-    this.layersTouchWrap = wrap;
+  private clearCellDragListeners() {
+    window.removeEventListener("pointermove", this.onCellMove);
+    window.removeEventListener("pointerup", this.onCellUp);
+    window.removeEventListener("pointercancel", this.onCellCancel);
+    window.removeEventListener("pointerdown", this.onCellMultiTouchCancel, true);
   }
 
-  private unbindLayersTouchListeners() {
-    const wrap = this.layersTouchWrap;
-    this.layersTouchWrap = null;
-    this.touchPan = null;
-    if (!wrap) return;
-    wrap.removeEventListener("touchstart", this.onLayersTouchStart);
-    wrap.removeEventListener("touchmove", this.onLayersTouchMove);
-    wrap.removeEventListener("touchend", this.onLayersTouchEnd);
-    wrap.removeEventListener("touchcancel", this.onLayersTouchEnd);
+  private bindCellDragListeners() {
+    this.clearCellDragListeners();
+    window.addEventListener("pointermove", this.onCellMove);
+    window.addEventListener("pointerup", this.onCellUp);
+    window.addEventListener("pointercancel", this.onCellCancel);
+    window.addEventListener("pointerdown", this.onCellMultiTouchCancel, true);
   }
+
+  private onCellMultiTouchCancel = (e: PointerEvent) => {
+    if (!this.cellDrag || e.pointerId === this.cellDrag.pointerId) return;
+    if (e.pointerType !== "touch") return;
+    this.clearCellLongPress();
+    this.clearCellDragListeners();
+    this.cellDrag = null;
+    this.requestUpdate();
+  };
 
   /**
    * Keeps the fixed timeline strip mirroring the frames viewport: the
@@ -2059,7 +2052,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     // Long-press armed: start a one-frame selection the user can drag-expand.
     this.frameActionsOpen = false;
     drag.mode = "select";
-    this.touchPan = null;
     if (drag.additive && this.frameSelection) {
       this.selectionExpandBase = {
         ...this.frameSelection,
@@ -2096,54 +2088,57 @@ export class FlipCelLayersPanel extends FloatingPanel {
   private onCellDown(layerId: string, frame: number, e: PointerEvent) {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.stopPropagation();
+    this.clearWrapTouchPan();
     const displayIds = this.displayLayerIds();
     const anchorLayerIndex = displayIds.indexOf(layerId);
 
     const additive = this.isAddToSelectionEvent(e);
 
     if (this.isLayerLocked(layerId)) {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      this.clearCellLongPress();
       this.cellDrag = {
         layerId,
         anchorLayerIndex: anchorLayerIndex >= 0 ? anchorLayerIndex : 0,
         anchor: frame,
         startX: e.clientX,
         startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
         mode: "tap",
         pointerId: e.pointerId,
+        pointerType: e.pointerType,
         lockedNav: true,
         additive,
       };
+      this.bindCellDragListeners();
       return;
     }
 
-    // Click/tap selects the frame on release; mouse drag expands a range;
-    // touch drag pans the timeline (touch long-press arms drag-select).
+    // Unified pointer state machine (window-bound so touch release/drag never
+    // gets lost when leaving a 20px cell):
+    // - tap selects the frame on release
+    // - mouse/pen drag expands a range
+    // - touch drag before long-press pans the timeline; touch long-press arms drag-select
     this.clearCellLongPress();
-    const target = e.currentTarget as HTMLElement;
-    if (e.pointerType !== "touch") {
-      target.setPointerCapture(e.pointerId);
-    }
     this.cellDrag = {
       layerId,
       anchorLayerIndex: anchorLayerIndex >= 0 ? anchorLayerIndex : 0,
       anchor: frame,
       startX: e.clientX,
       startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
       mode: "hold",
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       additive,
     };
+    this.bindCellDragListeners();
     if (e.pointerType === "touch") {
       this.cellLongPressTimer = setTimeout(() => {
         this.cellLongPressTimer = null;
         const drag = this.cellDrag;
         if (!drag || drag.mode !== "hold") return;
-        try {
-          target.setPointerCapture(drag.pointerId ?? e.pointerId);
-        } catch {
-          // ignore
-        }
         this.beginCellSelectionFromHold(drag);
       }, this.cellLongPressMs);
     }
@@ -2151,13 +2146,45 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   private onCellMove = (e: PointerEvent) => {
     const drag = this.cellDrag;
-    if (!drag || drag.lockedNav) return;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    if (drag.mode === "pan") {
+      const dx = drag.lastX - e.clientX;
+      const dy = drag.lastY - e.clientY;
+      drag.lastX = e.clientX;
+      drag.lastY = e.clientY;
+      if (dx !== 0 || dy !== 0) {
+        this.applyLayersScroll(dx, dy);
+      }
+      return;
+    }
+
+    if (drag.lockedNav) {
+      if (drag.pointerType === "touch") {
+        const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+        if (dist >= this.cellTouchPanSlopPx) {
+          drag.mode = "pan";
+          drag.lastX = e.clientX;
+          drag.lastY = e.clientY;
+        }
+      }
+      return;
+    }
 
     if (drag.mode === "hold") {
-      // Touch pan is handled by the wrap's touch listeners.
-      if (e.pointerType === "touch") return;
+      if (drag.pointerType === "touch") {
+        // Touch drag past slop before long-press → pan the timeline.
+        const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+        if (dist >= this.cellTouchPanSlopPx) {
+          this.clearCellLongPress();
+          drag.mode = "pan";
+          drag.lastX = e.clientX;
+          drag.lastY = e.clientY;
+        }
+        return;
+      }
 
-      // Mouse: drag past half a cell → range select (skip waiting for hold).
+      // Mouse / pen: drag past half a cell → range select (skip waiting for hold).
       const dx = Math.abs(e.clientX - drag.startX);
       const dy = Math.abs(e.clientY - drag.startY);
       const thresholdX = this.frameCellWidth() * 0.6;
@@ -2254,10 +2281,15 @@ export class FlipCelLayersPanel extends FloatingPanel {
 
   private onCellUp = (e: PointerEvent) => {
     const drag = this.cellDrag;
-    if (!drag) return;
+    if (!drag || e.pointerId !== drag.pointerId) return;
     this.clearCellLongPress();
+    this.clearCellDragListeners();
     this.cellDrag = null;
-    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+
+    if (drag.mode === "pan") {
+      this.requestUpdate();
+      return;
+    }
 
     if (drag.lockedNav) {
       // Locked layers: move the playhead only — no range select / hold toggle.
@@ -2372,11 +2404,12 @@ export class FlipCelLayersPanel extends FloatingPanel {
   };
 
   private onCellCancel = (e: PointerEvent) => {
-    if (!this.cellDrag) return;
+    const drag = this.cellDrag;
+    if (!drag || e.pointerId !== drag.pointerId) return;
     this.clearCellLongPress();
+    this.clearCellDragListeners();
     this.cellDrag = null;
     this.moveDelta = 0;
-    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
     this.requestUpdate();
   };
 
@@ -2812,7 +2845,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.clearViewRangeDrag();
     this.clearTagResizeListeners();
     this.clearCellLongPress();
-    this.unbindLayersTouchListeners();
+    this.clearCellDragListeners();
+    this.clearWrapTouchPan();
     this.removeEventListener("touchmove", this.onPencilTouchMove, { capture: true });
     this.removeEventListener("pointerdown", this.onPenPointerDown, true);
     this.removeEventListener("pointerup", this.onPenPointerUp, true);
@@ -2976,9 +3010,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
           ? `Frame ${f + 1} · Tween (${TWEEN_EASE_LABEL[tweenAt.get(f)!.ease]})`
           : `Frame ${f + 1}`}
         @pointerdown=${(e: PointerEvent) => this.onCellDown(layerId, f, e)}
-        @pointermove=${this.onCellMove}
-        @pointerup=${this.onCellUp}
-        @pointercancel=${this.onCellCancel}
         @click=${(e: Event) => {
           // Don't bubble into the row's layer-select (which switches tools);
           // taps are handled in onCellUp.
@@ -3594,7 +3625,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
                       ></div>
                     </div>
             </div>
-            <div class="layer-scroll-wrap" @wheel=${this.onLayersWheel}>
+            <div
+              class="layer-scroll-wrap"
+              @wheel=${this.onLayersWheel}
+              @pointerdown=${this.onLayersWrapPointerDown}
+            >
               <div class="layer-scroll" @scroll=${this.onLayerScroll}>
               <div class="layers-body">
                 <div class="side-column">

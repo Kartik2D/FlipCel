@@ -782,6 +782,10 @@ class App {
     this.inputManager.setWheelInterceptor((x, y, deltaY, shiftKey) =>
       this.stamp3dController.handleWheel(x, y, deltaY, shiftKey),
     );
+    this.inputManager.setTouchDragInterceptor((point, tool) => {
+      if (tool === "select") return this.selectionController.canStartTouchDrag(point);
+      return false;
+    });
     this.toolSession = new ToolSession({
       getConfig: () => this.config,
       getPixelCanvas: () => this.pixelCanvas,

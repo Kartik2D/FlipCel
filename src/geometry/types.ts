@@ -12,6 +12,7 @@ export interface Point {
   x: number;
   y: number;
   pressure?: number;
+  pointerType?: "mouse" | "touch" | "pen";
 }
 
 

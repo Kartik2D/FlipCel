@@ -338,7 +338,7 @@ export class SelectionController {
     const world = this.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
 
     if (this.hasSelection() && this.handles.length > 0) {
-      const hitHandle = this.hitTestHandle(viewportPoint);
+      const hitHandle = this.hitTestHandle(viewportPoint, point.pointerType);
       if (hitHandle === "pivot") {
         this.lastShapeClick = null;
         this.pivotDragging = true;
@@ -595,8 +595,26 @@ export class SelectionController {
     return { x: kx * tile.width, y: ky * tile.height };
   }
 
-  private hitTestHandle(viewportPoint: Point): SelectionHandleId | null {
-    const hitRadiusSq = 12 * 12;
+  /** Whether a touch-down hits an active handle or selected region (drives tool instead of pan). */
+  canStartTouchDrag(point: Point): boolean {
+    if (!this.hasSelection()) return false;
+    const viewportPoint = pixelToViewport(point, this.config);
+    if (
+      this.handles.length > 0 &&
+      this.hitTestHandle(viewportPoint, point.pointerType) !== null
+    ) {
+      return true;
+    }
+    const world = this.camera.screenToWorld(viewportPoint.x, viewportPoint.y);
+    return this.renderer.selectionContains(world);
+  }
+
+  private hitTestHandle(
+    viewportPoint: Point,
+    pointerType?: "mouse" | "touch" | "pen",
+  ): SelectionHandleId | null {
+    const r = pointerType === "touch" ? 24 : 12;
+    const hitRadiusSq = r * r;
     for (const handle of this.handles) {
       const dx = viewportPoint.x - handle.x;
       const dy = viewportPoint.y - handle.y;

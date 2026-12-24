@@ -78,6 +78,32 @@ export interface ToolContext {
   paintSizeScale: number;
 }
 
+/**
+ * Declarative touch gesture contract for a tool on the canvas.
+ * Keeps touch interaction rules centralized instead of hardcoded by tool ID
+ * inside the pointer gesture manager.
+ */
+export interface ToolTouchPolicy {
+  /**
+   * What a quick single-finger tap (released before drag threshold) does:
+   * - "ignore": swallow tap (prevents accidental dots on freehand paint tools)
+   * - "commit": emit TOOL_START + TOOL_END at the tap origin (pick/fill/import/place)
+   */
+  tap: "ignore" | "commit";
+  /**
+   * Where a committed touch drag emits TOOL_START:
+   * - "current": at the point where drag threshold was crossed (smooth freehand stroke)
+   * - "origin": at the exact touch-down point (accurate handle/border/object hit-test)
+   */
+  dragStart: "current" | "origin";
+  /**
+   * How single-finger touch drags behave:
+   * - "tool": drag drives the tool (2-finger gesture navigates camera)
+   * - "pan-or-tool": drag manipulates active handles/selection if hit, else pans camera
+   */
+  touchDrag: "tool" | "pan-or-tool";
+}
+
 /** Tool definition: metadata, settings schema, and pixel-canvas behavior. */
 export interface ToolDefinition<
   T extends SettingsSchema = SettingsSchema,
@@ -91,6 +117,8 @@ export interface ToolDefinition<
   settings: T;
   /** Settings key (must be a toggle) surfaced in the dock "mode" widget. */
   dockModeSetting?: string;
+  /** Optional touch gesture policy override (defaults derived in registry). */
+  touchPolicy?: Partial<ToolTouchPolicy>;
 
   onStart(tc: ToolContext, point: Point, settings: InferSettings<T>): void;
   onMove(tc: ToolContext, point: Point, settings: InferSettings<T>): void;

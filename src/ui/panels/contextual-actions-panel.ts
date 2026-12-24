@@ -70,8 +70,12 @@ export class FlipCelFunctionsPanel extends LitElement {
       );
       padding: 4px;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
+      justify-content: center;
       gap: 2px;
+      max-width: calc(100vw - 16px);
+      box-sizing: border-box;
     }
 
     .fn-btn {
@@ -94,6 +98,7 @@ export class FlipCelFunctionsPanel extends LitElement {
 
     .fn-btn.draggable {
       cursor: grab;
+      touch-action: none;
     }
 
     .fn-btn:hover {
@@ -171,8 +176,16 @@ export class FlipCelFunctionsPanel extends LitElement {
 
   updated(changed: PropertyValues) {
     super.updated(changed);
-    if (changed.has("x") || changed.has("y") || changed.has("open")) {
+    if (
+      changed.has("x") ||
+      changed.has("y") ||
+      changed.has("open") ||
+      changed.has("functions")
+    ) {
       this.clampPosition();
+      if (this.open) {
+        requestAnimationFrame(() => this.clampPosition());
+      }
     }
   }
 
@@ -198,7 +211,11 @@ export class FlipCelFunctionsPanel extends LitElement {
       startY: e.clientY,
       dragging: false,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   }
 
   private onFunctionPointerMove(fn: ContextualActionMenuItem, e: PointerEvent) {
@@ -235,7 +252,11 @@ export class FlipCelFunctionsPanel extends LitElement {
     const dx = e.clientX - this.activeDrag.startX;
     const dy = e.clientY - this.activeDrag.startY;
     const wasDragging = this.activeDrag.dragging;
-    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     this.activeDrag = null;
 
     if (!wasDragging) return;
@@ -255,7 +276,11 @@ export class FlipCelFunctionsPanel extends LitElement {
     const wasDragging = this.activeDrag.dragging;
     const dx = e.clientX - this.activeDrag.startX;
     const dy = e.clientY - this.activeDrag.startY;
-    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     this.activeDrag = null;
     if (!wasDragging) return;
     this.suppressClickForId = fn.id;

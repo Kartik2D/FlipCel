@@ -22,7 +22,7 @@
  * - Hotkeys: remappable chords from shortcutsStore (defaults from tool registry)
  */
 import type { Point, CanvasConfig, Modifiers, PointerInfo } from "../geometry/types";
-import { type ToolId } from "../tools/registry";
+import { getToolTouchPolicy, type ToolId } from "../tools/registry";
 import { bus, Events } from "./event-bus";
 import { getDrawingCrosshairCursorCss } from "./drawing-cursor";
 import {
@@ -51,6 +51,9 @@ export class UnifiedInputManager {
   private wheelInterceptor:
     | ((x: number, y: number, deltaY: number, shiftKey: boolean) => boolean)
     | null = null;
+  private touchDragInterceptor:
+    | ((point: Point, tool: ToolId) => boolean)
+    | null = null;
 
   setWheelInterceptor(
     fn: ((x: number, y: number, deltaY: number, shiftKey: boolean) => boolean) | null,
@@ -58,11 +61,26 @@ export class UnifiedInputManager {
     this.wheelInterceptor = fn;
   }
 
+  /**
+   * Optional predicate for "pan-or-tool" touch tools (e.g. Select):
+   * returns true when a touch-down hits an interactive handle/selection and
+   * should drive the tool on drag rather than panning the camera.
+   */
+  setTouchDragInterceptor(
+    fn: ((point: Point, tool: ToolId) => boolean) | null,
+  ) {
+    this.touchDragInterceptor = fn;
+  }
+
   // Touch-draw deferral (prevents dots when user intended 2-finger navigation)
   private pendingTouchDraw: {
     pointerId: number;
+    pointerType: "mouse" | "touch" | "pen";
     startScreenX: number;
     startScreenY: number;
+    startClientX: number;
+    startClientY: number;
+    startPressure?: number;
     startTimeMs: number;
     lastClientX: number;
     lastClientY: number;
@@ -72,12 +90,15 @@ export class UnifiedInputManager {
   private readonly touchDrawCommitDelayMs = 70; // grace period for second finger
 
   /**
-   * Select: tap picks the shape under the pointer; drag marquees.
-   * Direct-select: hold picks; drag before hold pans on touch, else marquees.
+   * Select / Direct-select pending press:
+   * - tap commits at origin
+   * - mouse/pen drag starts tool at origin
+   * - touch drag manipulates hit handle/selection (if touchDragInterceptor returns true),
+   *   otherwise pans camera (direct-select also supports hold-to-pick).
    */
   private pendingSelectHold: {
     pointerId: number;
-    pointerType: string;
+    pointerType: "mouse" | "touch" | "pen";
     startScreenX: number;
     startScreenY: number;
     startClientX: number;
@@ -333,7 +354,12 @@ export class UnifiedInputManager {
 
       case "idle":
         // Just update cursor position
-        const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+        const point = this.normalizePoint(
+          e.clientX,
+          e.clientY,
+          e.pressure,
+          e.pointerType as "mouse" | "touch" | "pen",
+        );
         bus.emit(Events.POINTER_MOVE, point);
         break;
     }
@@ -358,14 +384,13 @@ export class UnifiedInputManager {
         pending.startClientY,
         pending.lastPressure,
         e.pointerId,
-        { fromTouchHold: false },
+        { fromTouchHold: false, pointerType: pending.pointerType },
       );
       this.endDrawing();
       return;
     }
 
-    // If we were still deferring a touch draw, end it without creating a dot
-    // (except on the Offset tool, where taps drive double-tap shape selection).
+    // Touch tap released before drag threshold: obey the tool's declarative touch policy.
     if (
       this.pendingTouchDraw &&
       this.pendingTouchDraw.pointerId === e.pointerId &&
@@ -375,12 +400,14 @@ export class UnifiedInputManager {
       this.pendingTouchDraw = null;
       this.primaryPointerId = null;
       this.lastPressure = null;
-      if (this.currentTool === "offset") {
+      const policy = getToolTouchPolicy(this.currentTool);
+      if (policy.tap === "commit") {
         this.startDrawingFromClient(
-          pending.lastClientX,
-          pending.lastClientY,
-          pending.lastPressure,
+          pending.startClientX,
+          pending.startClientY,
+          pending.startPressure,
           e.pointerId,
+          { pointerType: pending.pointerType },
         );
         this.endDrawing();
       }
@@ -418,6 +445,12 @@ export class UnifiedInputManager {
       this.pendingSelectHold.pointerId === e.pointerId
     ) {
       this.clearPendingSelectHold();
+    }
+    if (
+      this.pendingTouchDraw &&
+      this.pendingTouchDraw.pointerId === e.pointerId
+    ) {
+      this.cancelPendingTouchDraw();
     }
 
     // Reset gesture state if needed
@@ -611,7 +644,10 @@ export class UnifiedInputManager {
       e.clientY,
       e.pressure,
       e.pointerId,
-      options,
+      {
+        ...options,
+        pointerType: e.pointerType as "mouse" | "touch" | "pen",
+      },
     );
   }
 
@@ -620,16 +656,28 @@ export class UnifiedInputManager {
     clientY: number,
     pressure: number | undefined,
     pointerId: number,
-    options?: { fromTouchHold?: boolean },
+    options?: {
+      fromTouchHold?: boolean;
+      pointerType?: "mouse" | "touch" | "pen";
+    },
   ) {
     if (this.gestureState !== "idle") return;
 
     this.gestureState = "drawing";
     this.primaryPointerId = pointerId;
-    this.canvas.setPointerCapture(pointerId);
+    try {
+      this.canvas.setPointerCapture(pointerId);
+    } catch {
+      // ignore (e.g. pointer already lifted during tap synthesis)
+    }
 
     this.lastPressure = null; // Reset for fresh stroke
-    const point = this.normalizePoint(clientX, clientY, pressure);
+    const point = this.normalizePoint(
+      clientX,
+      clientY,
+      pressure,
+      options?.pointerType,
+    );
     bus.emit(Events.TOOL_START, {
       point,
       tool: this.currentTool,
@@ -643,7 +691,12 @@ export class UnifiedInputManager {
 
     // One event per drawing move: TOOL_MOVE carries the point, and the app
     // updates the cursor from it. POINTER_MOVE is for idle hover only.
-    const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+    const point = this.normalizePoint(
+      e.clientX,
+      e.clientY,
+      e.pressure,
+      e.pointerType as "mouse" | "touch" | "pen",
+    );
     bus.emit(Events.TOOL_MOVE, { point, tool: this.currentTool });
   }
 
@@ -675,7 +728,11 @@ export class UnifiedInputManager {
     this.primaryPointerId = pointerId;
     this.panStartX = screenCoords.x;
     this.panStartY = screenCoords.y;
-    this.canvas.setPointerCapture(pointerId);
+    try {
+      this.canvas.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
     this.updateCanvasCursor();
     bus.emit(Events.PAN_GESTURE_START, undefined);
   }
@@ -870,7 +927,7 @@ export class UnifiedInputManager {
   // ============================================================
 
   private isSelectHoldTool(tool: ToolId = this.currentTool): boolean {
-    return tool === "select" || tool === "direct-select";
+    return getToolTouchPolicy(tool).touchDrag === "pan-or-tool";
   }
 
   private clearPendingSelectHold() {
@@ -895,7 +952,7 @@ export class UnifiedInputManager {
     }
     const pending = {
       pointerId: e.pointerId,
-      pointerType: e.pointerType,
+      pointerType: e.pointerType as "mouse" | "touch" | "pen",
       startScreenX: screenCoords.x,
       startScreenY: screenCoords.y,
       startClientX: e.clientX,
@@ -917,7 +974,7 @@ export class UnifiedInputManager {
           p.startClientY,
           p.lastPressure,
           p.pointerId,
-          { fromTouchHold: true },
+          { fromTouchHold: true, pointerType: p.pointerType },
         );
         try {
           navigator.vibrate?.(10);
@@ -928,7 +985,12 @@ export class UnifiedInputManager {
     }
     this.pendingSelectHold = pending;
 
-    const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+    const point = this.normalizePoint(
+      e.clientX,
+      e.clientY,
+      e.pressure,
+      pending.pointerType,
+    );
     bus.emit(Events.POINTER_MOVE, point);
   }
 
@@ -946,7 +1008,12 @@ export class UnifiedInputManager {
     const dx = screenCoords.x - this.pendingSelectHold.startScreenX;
     const dy = screenCoords.y - this.pendingSelectHold.startScreenY;
     if (Math.sqrt(dx * dx + dy * dy) < this.selectHoldSlopPx) {
-      const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+      const point = this.normalizePoint(
+        e.clientX,
+        e.clientY,
+        e.pressure,
+        this.pendingSelectHold.pointerType,
+      );
       bus.emit(Events.POINTER_MOVE, point);
       return;
     }
@@ -954,7 +1021,27 @@ export class UnifiedInputManager {
     const pending = this.pendingSelectHold;
     this.clearPendingSelectHold();
     if (pending.pointerType === "touch") {
-      // Touch drag before long-press: pan the camera.
+      const originPoint = this.normalizePoint(
+        pending.startClientX,
+        pending.startClientY,
+        pending.lastPressure,
+        "touch",
+      );
+      if (this.touchDragInterceptor?.(originPoint, this.currentTool)) {
+        // Touch-down hit an interactive handle or active selection: manipulate it.
+        this.startDrawingFromClient(
+          pending.startClientX,
+          pending.startClientY,
+          pending.lastPressure,
+          pending.pointerId,
+          { fromTouchHold: false, pointerType: "touch" },
+        );
+        if (this.gestureState === "drawing") {
+          this.updateDrawing(e);
+        }
+        return;
+      }
+      // Touch drag on empty canvas before long-press: pan the camera.
       this.startPanning(screenCoords, pending.pointerId);
       return;
     }
@@ -965,7 +1052,7 @@ export class UnifiedInputManager {
       pending.startClientY,
       pending.lastPressure,
       pending.pointerId,
-      { fromTouchHold: false },
+      { fromTouchHold: false, pointerType: pending.pointerType },
     );
     if (this.gestureState === "drawing") {
       this.updateDrawing(e);
@@ -975,12 +1062,17 @@ export class UnifiedInputManager {
   private startPendingTouchDraw(e: PointerEvent, screenCoords: { x: number; y: number }) {
     if (this.gestureState !== "idle") return;
 
+    const pointerType = e.pointerType as "mouse" | "touch" | "pen";
     // Do not start a stroke yet; wait for movement threshold.
     this.primaryPointerId = e.pointerId;
     this.pendingTouchDraw = {
       pointerId: e.pointerId,
+      pointerType,
       startScreenX: screenCoords.x,
       startScreenY: screenCoords.y,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPressure: e.pressure || undefined,
       startTimeMs: performance.now(),
       lastClientX: e.clientX,
       lastClientY: e.clientY,
@@ -988,7 +1080,7 @@ export class UnifiedInputManager {
     };
 
     // Still update cursor position for feedback.
-    const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+    const point = this.normalizePoint(e.clientX, e.clientY, e.pressure, pointerType);
     bus.emit(Events.POINTER_MOVE, point);
   }
 
@@ -1015,21 +1107,52 @@ export class UnifiedInputManager {
 
     if (!shouldCommit) {
       // Not committed yet; just move cursor.
-      const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+      const point = this.normalizePoint(
+        e.clientX,
+        e.clientY,
+        e.pressure,
+        this.pendingTouchDraw.pointerType,
+      );
       bus.emit(Events.POINTER_MOVE, point);
       return;
     }
 
-    // Commit to a real stroke starting at the *current* position (avoids dot on gesture start).
-    const pointerId = this.pendingTouchDraw.pointerId;
+    const pending = this.pendingTouchDraw;
     this.pendingTouchDraw = null;
 
+    const policy = getToolTouchPolicy(this.currentTool);
+    if (policy.dragStart === "origin") {
+      // Hit-test/anchor tools start from the exact touch-down origin, then
+      // immediately apply the current pointer position so handles/borders never miss.
+      this.startDrawingFromClient(
+        pending.startClientX,
+        pending.startClientY,
+        pending.startPressure,
+        pending.pointerId,
+        { pointerType: pending.pointerType },
+      );
+      if (this.gestureState === "drawing") {
+        this.updateDrawing(e);
+      }
+      return;
+    }
+
+    // Freehand paint tools start at the current position to avoid a jump segment.
     this.gestureState = "drawing";
-    this.primaryPointerId = pointerId;
-    this.canvas.setPointerCapture(pointerId);
+    this.primaryPointerId = pending.pointerId;
+    try {
+      this.canvas.setPointerCapture(pending.pointerId);
+    } catch {
+      // ignore
+    }
 
     this.lastPressure = null; // Reset for fresh stroke
-    const point = this.normalizePoint(e.clientX, e.clientY, e.pressure);
+    const point = this.normalizePoint(
+      e.clientX,
+      e.clientY,
+      e.pressure,
+      pending.pointerType,
+    );
     bus.emit(Events.TOOL_START, { point, tool: this.currentTool });
     bus.emit(Events.POINTER_MOVE, point);
   }
@@ -1080,7 +1203,8 @@ export class UnifiedInputManager {
   private normalizePoint(
     clientX: number,
     clientY: number,
-    rawPressure?: number
+    rawPressure?: number,
+    pointerType?: "mouse" | "touch" | "pen",
   ): Point {
     const rect = this.canvas.getBoundingClientRect();
     const x = clientX - rect.left;
@@ -1094,6 +1218,7 @@ export class UnifiedInputManager {
       x: pixelX,
       y: pixelY,
       pressure: this.sanitizePressure(rawPressure),
+      ...(pointerType ? { pointerType } : {}),
     };
   }
 

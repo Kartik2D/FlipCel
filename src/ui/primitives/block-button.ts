@@ -33,18 +33,83 @@ export class BlockyButton extends Block {
   @property({ type: Boolean, reflect: true, attribute: "data-owns-long-press" })
   ownsLongPress = false;
 
+  private _touchStart: { id: number; x: number; y: number } | null = null;
+  private static readonly TOUCH_TAP_SLOP_PX = 10;
+
   connectedCallback() {
     super.connectedCallback();
-    // iOS Safari needs explicit touch handling for custom elements
+    // iOS Safari needs explicit touch tap synthesis for custom elements,
+    // guarded by slop + bounds checks so scrolling/dragging never fires a click.
+    this.addEventListener("touchstart", this._onTouchStart, { passive: true });
+    this.addEventListener("touchmove", this._onTouchMove, { passive: true });
     this.addEventListener("touchend", this._onTouchEnd);
+    this.addEventListener("touchcancel", this._onTouchCancel);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.removeEventListener("touchstart", this._onTouchStart);
+    this.removeEventListener("touchmove", this._onTouchMove);
     this.removeEventListener("touchend", this._onTouchEnd);
+    this.removeEventListener("touchcancel", this._onTouchCancel);
+    this._touchStart = null;
   }
 
+  private _onTouchStart = (e: TouchEvent) => {
+    if (this.disabled || e.touches.length !== 1) {
+      this._touchStart = null;
+      return;
+    }
+    const t = e.touches[0];
+    this._touchStart = { id: t.identifier, x: t.clientX, y: t.clientY };
+  };
+
+  private _onTouchMove = (e: TouchEvent) => {
+    const start = this._touchStart;
+    if (!start) return;
+    if (e.touches.length !== 1) {
+      this._touchStart = null;
+      return;
+    }
+    const t = Array.from(e.touches).find((p) => p.identifier === start.id);
+    if (!t) {
+      this._touchStart = null;
+      return;
+    }
+    if (
+      Math.hypot(t.clientX - start.x, t.clientY - start.y) >
+      BlockyButton.TOUCH_TAP_SLOP_PX
+    ) {
+      this._touchStart = null;
+    }
+  };
+
+  private _onTouchCancel = () => {
+    this._touchStart = null;
+  };
+
   private _onTouchEnd = (e: TouchEvent) => {
+    const start = this._touchStart;
+    this._touchStart = null;
+    if (!start || this.disabled) return;
+    const t = Array.from(e.changedTouches).find((p) => p.identifier === start.id);
+    if (!t) return;
+    if (
+      Math.hypot(t.clientX - start.x, t.clientY - start.y) >
+      BlockyButton.TOUCH_TAP_SLOP_PX
+    ) {
+      return;
+    }
+    const rect = this.getBoundingClientRect();
+    const pad = 6;
+    if (
+      t.clientX < rect.left - pad ||
+      t.clientX > rect.right + pad ||
+      t.clientY < rect.top - pad ||
+      t.clientY > rect.bottom + pad
+    ) {
+      return;
+    }
     e.preventDefault();
     // Help long-press sets this so the follow-up synthetic click is skipped.
     if (this.hasAttribute("data-help-suppress-click")) {

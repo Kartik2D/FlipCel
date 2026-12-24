@@ -403,7 +403,7 @@ export const timelinePanelStyles = css`
     flex-wrap: wrap;
     align-items: center;
     gap: 2px;
-    max-width: 440px;
+    max-width: min(440px, calc(100vw - 16px));
   }
 
   .frame-action-btn {

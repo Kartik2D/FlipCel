@@ -35,6 +35,62 @@ function nextId(prefix: string): string {
 }
 
 export function defaultDockLayout(): DockLayoutState {
+  const isCompactViewport =
+    typeof window !== "undefined" && window.innerWidth < 768;
+
+  if (isCompactViewport) {
+    return {
+      version: 1,
+      lanes: {
+        top: [
+          {
+            id: "lane-top-bar",
+            size: 48,
+            slots: [
+              {
+                id: "slot-top-bar",
+                panelId: "top-bar",
+                weight: 1,
+              },
+            ],
+          },
+        ],
+        left: [],
+        right: [
+          {
+            id: "lane-right-tools",
+            size: 52,
+            slots: [
+              {
+                id: "slot-tools",
+                panelId: "tools-panel",
+                weight: 1,
+              },
+            ],
+          },
+        ],
+        bottom: [
+          {
+            id: "lane-bottom-layers",
+            size: 164,
+            slots: [
+              {
+                id: "slot-layers",
+                panelId: "layers-panel",
+                weight: 1,
+              },
+            ],
+          },
+        ],
+      },
+      laneOrder: [
+        "lane-bottom-layers",
+        "lane-right-tools",
+        "lane-top-bar",
+      ],
+    };
+  }
+
   return {
     version: 1,
     lanes: {

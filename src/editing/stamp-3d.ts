@@ -93,7 +93,9 @@ type MenuDragSession =
 
 const MIN_BOX_WORLD = 24;
 const HANDLE_HIT_PX = 14;
+const HANDLE_HIT_TOUCH_PX = 28;
 const BORDER_HIT_PX = 13;
+const BORDER_HIT_TOUCH_PX = 24;
 
 const RESIZE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"] as const;
 
@@ -464,9 +466,15 @@ export class Stamp3dController {
     };
   }
 
-  private hitTestHandle(local: Point, sw: number, sh: number): SelectionHandleId | null {
+  private hitTestHandle(
+    local: Point,
+    sw: number,
+    sh: number,
+    pointerType?: "mouse" | "touch" | "pen",
+  ): SelectionHandleId | null {
     const hw = sw * 0.5;
     const hh = sh * 0.5;
+    const hitPx = pointerType === "touch" ? HANDLE_HIT_TOUCH_PX : HANDLE_HIT_PX;
     const handles: Array<{ id: SelectionHandleId; x: number; y: number }> = [
       { id: "rotate", x: 0, y: -hh - 30 },
       { id: "nw", x: -hw, y: -hh },
@@ -479,7 +487,7 @@ export class Stamp3dController {
       { id: "w", x: -hw, y: 0 },
     ];
     for (const h of handles) {
-      if (Math.hypot(local.x - h.x, local.y - h.y) <= HANDLE_HIT_PX) {
+      if (Math.hypot(local.x - h.x, local.y - h.y) <= hitPx) {
         return h.id;
       }
     }
@@ -490,15 +498,21 @@ export class Stamp3dController {
     return Math.abs(local.x) <= sw * 0.5 && Math.abs(local.y) <= sh * 0.5;
   }
 
-  private isOnBoxBorder(local: Point, sw: number, sh: number): boolean {
+  private isOnBoxBorder(
+    local: Point,
+    sw: number,
+    sh: number,
+    pointerType?: "mouse" | "touch" | "pen",
+  ): boolean {
     const hw = sw * 0.5;
     const hh = sh * 0.5;
+    const borderPx = pointerType === "touch" ? BORDER_HIT_TOUCH_PX : BORDER_HIT_PX;
     const inOuter =
-      Math.abs(local.x) <= hw + BORDER_HIT_PX &&
-      Math.abs(local.y) <= hh + BORDER_HIT_PX;
+      Math.abs(local.x) <= hw + borderPx &&
+      Math.abs(local.y) <= hh + borderPx;
     const inInner =
-      Math.abs(local.x) < Math.max(0, hw - BORDER_HIT_PX) &&
-      Math.abs(local.y) < Math.max(0, hh - BORDER_HIT_PX);
+      Math.abs(local.x) < Math.max(0, hw - borderPx) &&
+      Math.abs(local.y) < Math.max(0, hh - borderPx);
     return inOuter && !inInner;
   }
 
@@ -527,7 +541,7 @@ export class Stamp3dController {
     if (!info || !local || !this.box) return;
 
     // 1. Transform handles (resize / rotate, just like a symbol)
-    const handle = this.hitTestHandle(local, info.sw, info.sh);
+    const handle = this.hitTestHandle(local, info.sw, info.sh, point.pointerType);
     if (handle === "rotate") {
       const startAngle = Math.atan2(
         screen.y - info.centerScreen.y,
@@ -559,7 +573,7 @@ export class Stamp3dController {
     }
 
     // 2. Border rim -> move the 3D viewport box
-    if (this.isOnBoxBorder(local, info.sw, info.sh)) {
+    if (this.isOnBoxBorder(local, info.sw, info.sh, point.pointerType)) {
       const startWorld = this.camera.screenToWorld(screen.x, screen.y);
       this.gesture = {
         kind: "move",
