@@ -12,6 +12,7 @@ import {
   rectRing,
   regionOpRings,
   rotateAbout,
+  scaleAbout,
   silhouetteRings,
   translation,
   type Ring,
@@ -88,6 +89,15 @@ function check(name: string, ok: boolean, detail = ""): void {
   check("stamp translated", layer.faceAt({ x: 25, y: 125 }) === 1);
   layer.stamp(lifted, rotateAbout(90, { x: 0, y: 0 }));
   check("stamp rotated", layer.faceAt({ x: -25, y: 25 }) === 1);
+  const flipX = scaleAbout(-1, 1, { x: 25, y: 25 });
+  const flipTarget = new VectorLayer();
+  flipTarget.stamp(lifted, flipX);
+  check("stamp flipped horizontal", flipTarget.faceAt({ x: 25, y: 25 }) === 1);
+  const flipSelf = lifted.clone();
+  flipSelf.transform(scaleAbout(1, -1, { x: 25, y: 25 }));
+  check("transform flipped vertical", flipSelf.faceAt({ x: 25, y: 25 }) === 1);
+  flipTarget.free();
+  flipSelf.free();
   lifted.free();
 
   const rect = layer.splitOff([rectRing(90, -10, 100, 100)]);

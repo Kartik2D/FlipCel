@@ -618,6 +618,42 @@ fn transform_moves_everything() {
 }
 
 #[test]
+fn transform_and_stamp_preserve_fills_when_flipped() {
+    let mut map = Map::new();
+    paint(&mut map, sq(0, 0, 100, 100), 1);
+    map.paint(&[sq(30, 30, 70, 70)], 0, Mode::Erase);
+    assert!(map.curve_edge((0, 0), (100, 0), None, (50, -40)));
+
+    let flip_x = Affine {
+        a: -1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 100.0,
+        f: 0.0,
+    };
+    let flipped = map.transformed(&flip_x);
+    check(&flipped);
+    assert_eq!(at(&flipped, 15, 50), 1, "outer ring stays filled after horizontal flip");
+    assert_eq!(at(&flipped, 50, 50), EMPTY, "hole stays empty after horizontal flip");
+
+    let mut target = Map::new();
+    paint(&mut target, sq(0, 0, 200, 200), 2);
+    let flip_y = Affine {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: -1.0,
+        e: 0.0,
+        f: 100.0,
+    };
+    target.stamp(&map, &flip_y);
+    check(&target);
+    assert_eq!(at(&target, 15, 50), 1, "flipped stamp paints fill over target");
+    assert_eq!(at(&target, 50, 50), 2, "flipped stamp hole reveals target underneath");
+}
+
+#[test]
 fn split_off_face_lifts_one_region() {
     let mut map = Map::new();
     paint(&mut map, sq(0, 0, 100, 100), 1);

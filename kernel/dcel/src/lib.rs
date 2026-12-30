@@ -1177,6 +1177,7 @@ fn transformed_pieces(mut pieces: Vec<Piece>, xf: &Affine) -> Vec<Piece> {
     if xf.is_identity() {
         return pieces;
     }
+    let flipped = xf.a * xf.d - xf.b * xf.c < 0.0;
     for piece in &mut pieces {
         piece.a = xf.apply(piece.a);
         piece.b = xf.apply(piece.b);
@@ -1184,6 +1185,11 @@ fn transformed_pieces(mut pieces: Vec<Piece>, xf: &Affine) -> Vec<Piece> {
             .ctrl
             .map(|c| xf.apply(c))
             .filter(|&c| !near_chord(piece.a, piece.b, c));
+        if flipped {
+            piece.under = piece.under.map(|(l, r)| (r, l));
+            piece.top = piece.top.map(|(l, r)| (r, l));
+            piece.wind = [-piece.wind[0], -piece.wind[1]];
+        }
         piece.fresh = true;
     }
     pieces.retain(|piece| piece.a != piece.b);
