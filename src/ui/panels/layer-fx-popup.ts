@@ -43,6 +43,7 @@ export interface LayerFxHost {
     value: LayerFxParamValue,
     commit: boolean,
   ): void;
+  resetLayerFxParams(layerId: string, fxId: string): void;
   createCustomShader(
     layerId: string,
     name?: string,
@@ -80,6 +81,7 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
 
   @state() private layerId: string | null = null;
   @state() private editingCodeIds = new Set<string>();
+  @state() private collapsedIds = new Set<string>();
 
   override hidePanel(): void {
     (this.renderRoot.querySelector("flipcel-dropdown") as FlipCelDropdown | null)?.close();
@@ -193,11 +195,53 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     .fx-title {
       flex: 1 1 auto;
       min-width: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      font: inherit;
       font-weight: 600;
+      text-align: left;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
       color: var(--flipcel-text-primary, #f0f0f0);
+      cursor: pointer;
+    }
+
+    .fx-title-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .fx-caret {
+      display: inline-flex;
+      flex: 0 0 auto;
+      color: var(--flipcel-text-muted, #999);
+      transition: transform 0.12s ease;
+    }
+
+    .fx-caret.open {
+      transform: rotate(90deg);
+    }
+
+    .fx-err-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3px;
+      border-radius: 7px;
+      background: var(--flipcel-negative, #d9534f);
+      color: var(--flipcel-negative-contrast, #ffffff);
+      font-size: 9px;
+      font-weight: 800;
+      line-height: 1;
     }
 
     .fx-name-input {
@@ -280,6 +324,19 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       flex: 1 1 auto;
       display: flex;
       gap: 4px;
+    }
+
+    .select-input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 22px;
+      padding: 0 5px;
+      border: none;
+      border-radius: var(--flipcel-content-radius, 5px);
+      background: var(--block-depth-color, var(--flipcel-panel-depth, #070707));
+      color: var(--flipcel-text-primary, #f0f0f0);
+      font: inherit;
+      cursor: pointer;
     }
 
     .num-input {
@@ -387,6 +444,13 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     this.editingCodeIds = next;
   }
 
+  private toggleCollapsed(fxId: string) {
+    const next = new Set(this.collapsedIds);
+    if (next.has(fxId)) next.delete(fxId);
+    else next.add(fxId);
+    this.collapsedIds = next;
+  }
+
   private onAddShader(layerId: string, shaderId: string) {
     if (!this.host) return;
     if (shaderId === "__new__") {
@@ -428,6 +492,31 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
     value: LayerFxParamValue,
   ) {
     if (!this.host) return nothing;
+
+    if (spec.type === "float" && spec.options && spec.options.length >= 2) {
+      const idx = Math.round(typeof value === "number" ? value : (spec.default as number));
+      return html`
+        <div class="param-row">
+          <span class="param-label" title=${spec.name}>${spec.label}</span>
+          <select
+            class="select-input"
+            aria-label=${spec.label}
+            .value=${String(idx)}
+            @change=${(e: Event) => {
+              const v = Number((e.target as HTMLSelectElement).value);
+              if (Number.isFinite(v)) {
+                this.host?.setLayerFxParam(layerId, entry.id, spec.name, v, true);
+              }
+            }}
+          >
+            ${spec.options.map(
+              (opt, i) =>
+                html`<option value=${String(i)} ?selected=${i === idx}>${opt}</option>`,
+            )}
+          </select>
+        </div>
+      `;
+    }
 
     if (spec.type === "float") {
       const num = typeof value === "number" ? value : (spec.default as number);
@@ -497,7 +586,52 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
       `;
     }
 
-    if (spec.type === "color" || spec.type === "vec3") {
+    if (spec.type === "vec3") {
+      const def = Array.isArray(spec.default) ? spec.default : [0, 0, 0];
+      const arr = Array.isArray(value) ? value : def;
+      const update = (idx: 0 | 1 | 2, raw: string, commit: boolean) => {
+        const v = Number(raw);
+        if (!Number.isFinite(v)) return;
+        const next: [number, number, number] = [
+          arr[0] ?? def[0] ?? 0,
+          arr[1] ?? def[1] ?? 0,
+          arr[2] ?? def[2] ?? 0,
+        ];
+        next[idx] = v;
+        this.host?.setLayerFxParam(layerId, entry.id, spec.name, next, commit);
+      };
+      const axes: Array<["X" | "Y" | "Z", 0 | 1 | 2]> = [
+        ["X", 0],
+        ["Y", 1],
+        ["Z", 2],
+      ];
+      return html`
+        <div class="param-row">
+          <span class="param-label" title=${spec.name}>${spec.label}</span>
+          <div class="vec2-inputs">
+            ${axes.map(
+              ([axis, idx]) => html`
+                <input
+                  class="num-input"
+                  type="number"
+                  .step=${String(spec.step)}
+                  .min=${String(spec.min)}
+                  .max=${String(spec.max)}
+                  .value=${String(arr[idx] ?? def[idx] ?? 0)}
+                  aria-label="${spec.label} ${axis}"
+                  @input=${(e: Event) =>
+                    update(idx, (e.target as HTMLInputElement).value, false)}
+                  @change=${(e: Event) =>
+                    update(idx, (e.target as HTMLInputElement).value, true)}
+                />
+              `,
+            )}
+          </div>
+        </div>
+      `;
+    }
+
+    if (spec.type === "color") {
       const arr = Array.isArray(value) ? value : [1, 1, 1];
       const hex = rgbToHex(arr);
       return html`
@@ -608,8 +742,10 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
                           const specs = code ? parseShaderParams(code) : [];
                           const resolved = resolveParams(specs, entry.params);
                           const isEditingCode = !!custom && this.editingCodeIds.has(entry.id);
+                          const isCollapsed = this.collapsedIds.has(entry.id);
                           const compileError =
-                            isEditingCode && code ? this.host?.validateShader(code) ?? null : null;
+                            custom && code ? this.host?.validateShader(code) ?? null : null;
+                          const hasCustomParams = Object.keys(entry.params).length > 0;
 
                           return html`
                             <div class="fx-card ${entry.enabled ? "" : "disabled"}">
@@ -638,7 +774,40 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
                                           )}
                                       />
                                     `
-                                  : html`<span class="fx-title">${name}</span>`}
+                                  : html`
+                                      <button
+                                        type="button"
+                                        class="fx-title"
+                                        title=${isCollapsed ? "Expand parameters" : "Collapse parameters"}
+                                        @click=${() => this.toggleCollapsed(entry.id)}
+                                      >
+                                        <span class="fx-caret ${isCollapsed ? "" : "open"}">
+                                          ${phosphorIcon("caret-right", 11)}
+                                        </span>
+                                        <span class="fx-title-text">${name}</span>
+                                        ${compileError && !isEditingCode
+                                          ? html`<span
+                                              class="fx-err-badge"
+                                              title=${compileError}
+                                              >!</span
+                                            >`
+                                          : nothing}
+                                      </button>
+                                    `}
+                                ${specs.length > 0
+                                  ? html`
+                                      <button
+                                        type="button"
+                                        class="icon-btn"
+                                        title="Reset parameters to defaults"
+                                        ?disabled=${!hasCustomParams}
+                                        @click=${() =>
+                                          this.host?.resetLayerFxParams(activeLayerId, entry.id)}
+                                      >
+                                        ${phosphorIcon("arrow-counter-clockwise", 12)}
+                                      </button>
+                                    `
+                                  : nothing}
                                 <button
                                   type="button"
                                   class="icon-btn"
@@ -699,7 +868,7 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
                                 </button>
                               </div>
 
-                              ${specs.length > 0
+                              ${!isCollapsed && specs.length > 0
                                 ? html`
                                     <div class="params">
                                       ${specs.map((spec) =>
@@ -742,12 +911,16 @@ export class FlipCelLayerFxPanel extends FloatingPanel {
                                         ? html`<div class="glsl-error">${compileError}</div>`
                                         : html`<div class="glsl-ok">Compiled OK</div>`}
                                       <div class="glsl-help">
-                                        Built-ins: <code>u_tex</code>, <code>u_time</code>,
-                                        <code>u_frame</code>, <code>u_resolution</code>,
-                                        <code>u_stage_size</code>, <code>stageUV(uv)</code>,
-                                        <code>sampleStage(stUv)</code>.<br />
+                                        Built-ins: <code>u_tex</code>, <code>u_backdrop</code>,
+                                        <code>u_time</code>, <code>u_frame</code>,
+                                        <code>u_resolution</code>, <code>u_stage_size</code>,
+                                        <code>stageUV(uv)</code>, <code>sampleStage(stUv)</code>,
+                                        <code>sampleTex(tex, uv)</code>,
+                                        <code>sampleBackdrop(uv)</code>,
+                                        <code>worldPxToUv(px)</code>.<br />
                                         Params:
                                         <code>uniform float u_x; // default=0.5 min=0 max=1 step=0.01</code>
+                                        or <code>options="A,B,C"</code>
                                       </div>
                                       <div class="custom-footer">
                                         <blocky-button

@@ -35,6 +35,8 @@ export interface ShaderParamSpec {
   min: number;
   max: number;
   step: number;
+  /** Optional labeled choices for discrete float uniforms (e.g. `options="Outside,Inside,Both"`). */
+  options?: string[];
 }
 
 export function generateFxId(): string {

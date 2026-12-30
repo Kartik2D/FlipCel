@@ -5,7 +5,11 @@
  */
 import assert from "node:assert/strict";
 import { BUILTIN_SHADERS, computeFxWorldPadding, expandBuiltinPasses } from "./builtins";
-import { computeStageUvMatrices, shaderTimeDependencies } from "./fx-processor";
+import {
+  computeStageUvMatrices,
+  shaderTimeDependencies,
+  shaderUsesBackdrop,
+} from "./fx-processor";
 import { hexToRgb, parseShaderParams, resolveParams, rgbToHex } from "./params";
 import { parseSerializedDocument } from "../../document/persistence";
 import type { Affine } from "../../vector/kernel";
@@ -51,7 +55,8 @@ check("parseShaderParams extracts float, vec2, color, vec3, bool and skips reser
     uniform float u_amount; // default=0.35 min=-1 max=2 step=0.05 label="Strength"
     uniform vec2 u_center;  // default=0.25,0.75 min=0 max=1
     uniform vec3 u_glow_color; // default=1,0.5,0
-    uniform vec3 u_axis;    // default=0,1,0
+    uniform vec3 u_axis;    // default=0,1,0 min=-5 max=5
+    uniform float u_mode;   // default=1 options="Outside,Inside,Center" label="Placement"
     uniform bool u_invert;  // default=true
     uniform float plain;
   `;
@@ -63,6 +68,7 @@ check("parseShaderParams extracts float, vec2, color, vec3, bool and skips reser
       ["u_center", "vec2", "Center"],
       ["u_glow_color", "color", "Glow Color"],
       ["u_axis", "vec3", "Axis"],
+      ["u_mode", "float", "Placement"],
       ["u_invert", "bool", "Invert"],
       ["plain", "float", "Plain"],
     ],
@@ -73,11 +79,24 @@ check("parseShaderParams extracts float, vec2, color, vec3, bool and skips reser
   assert.equal(specs[0]!.step, 0.05);
   assert.deepEqual(specs[1]!.default, [0.25, 0.75]);
   assert.deepEqual(specs[2]!.default, [1, 0.5, 0]);
+  assert.deepEqual(specs[4]!.options, ["Outside", "Inside", "Center"]);
   assert.equal(specs[4]!.default, 1);
-  assert.equal(specs[5]!.default, 0.5);
+  assert.equal(specs[4]!.min, 0);
+  assert.equal(specs[4]!.max, 2);
+  assert.equal(specs[5]!.default, 1);
+  assert.equal(specs[6]!.default, 0.5);
 
-  const resolved = resolveParams(specs, { u_amount: 99, u_invert: 0 });
+  const resolved = resolveParams(specs, {
+    u_amount: 99,
+    u_axis: [-10, 3.5, 2],
+    u_glow_color: [-1, 2, 0.5],
+    u_mode: 1.7,
+    u_invert: 0,
+  });
   assert.equal(resolved.u_amount, 2);
+  assert.deepEqual(resolved.u_axis, [-5, 3.5, 2]);
+  assert.deepEqual(resolved.u_glow_color, [0, 1, 0.5]);
+  assert.equal(resolved.u_mode, 2);
   assert.equal(resolved.u_invert, 0);
   assert.deepEqual(resolved.u_center, [0.25, 0.75]);
 });
@@ -101,6 +120,63 @@ check("all built-in shaders declare parseable params", () => {
   assert.equal(byId.get("shadow")?.[5]?.type, "color");
   assert.deepEqual(byId.get("line-boil")?.map((s) => s.name), ["u_strength", "u_scale", "u_hold"]);
   assert.deepEqual(byId.get("pixelate")?.map((s) => s.name), ["u_pixel_size"]);
+  assert.deepEqual(byId.get("outline")?.map((s) => s.name), [
+    "u_width",
+    "u_color",
+    "u_opacity",
+    "u_softness",
+    "u_placement",
+    "u_knockout",
+  ]);
+  assert.deepEqual(byId.get("outline")?.[4]?.options, ["Outside", "Inside", "Center"]);
+  assert.deepEqual(byId.get("fire")?.map((s) => s.name), [
+    "u_height",
+    "u_intensity",
+    "u_speed",
+    "u_scale",
+    "u_stylize",
+    "u_hold",
+    "u_core_color",
+    "u_outer_color",
+    "u_mode",
+  ]);
+  assert.deepEqual(byId.get("fire")?.[8]?.options, ["Engulf", "Behind", "Fire Only"]);
+  assert.deepEqual(byId.get("liquid-glass")?.map((s) => s.name), [
+    "u_bevel",
+    "u_refraction",
+    "u_dispersion",
+    "u_frost",
+    "u_highlight",
+    "u_angle",
+    "u_tint",
+    "u_opacity",
+  ]);
+  assert.deepEqual(byId.get("glow")?.map((s) => s.name), [
+    "u_radius",
+    "u_intensity",
+    "u_spread",
+    "u_color",
+    "u_tint_amount",
+  ]);
+  assert.deepEqual(byId.get("color-adjust")?.map((s) => s.name), [
+    "u_hue",
+    "u_saturation",
+    "u_brightness",
+    "u_contrast",
+    "u_tint",
+    "u_tint_amount",
+  ]);
+  assert.deepEqual(byId.get("chromatic-aberration")?.map((s) => s.name), [
+    "u_distance",
+    "u_angle",
+    "u_intensity",
+  ]);
+  assert.deepEqual(byId.get("halftone")?.map((s) => s.name), [
+    "u_scale",
+    "u_angle",
+    "u_contrast",
+    "u_mix",
+  ]);
 });
 
 check("rgbToHex and hexToRgb round-trip", () => {
@@ -179,6 +255,65 @@ check("computeFxWorldPadding computes directional built-in pads and flags custom
   assert.equal(expandBuiltinPasses("shadow", { u_blur: 0 })?.length, 1);
   assert.equal(expandBuiltinPasses("wiggle", {}), null);
 
+  const glowPasses = expandBuiltinPasses("glow", {});
+  assert.equal(glowPasses?.length, 2);
+  assert.equal(glowPasses?.[1]?.samplePrevInput, true);
+  assert.equal(expandBuiltinPasses("glow", { u_intensity: 0 })?.length, 0);
+
+  const firePasses = expandBuiltinPasses("fire", {});
+  assert.equal(firePasses?.length, 3);
+  assert.equal(firePasses?.[0]?.holdSource, true);
+  assert.equal(firePasses?.[2]?.sampleSource, true);
+  assert.equal(expandBuiltinPasses("fire", { u_intensity: 0 })?.length, 0);
+
+  const glassPasses = expandBuiltinPasses("liquid-glass", {});
+  assert.equal(glassPasses?.length, 3);
+  assert.equal(glassPasses?.[0]?.holdSource, true);
+  assert.equal(glassPasses?.[2]?.sampleSource, true);
+
+  const glassPad = computeFxWorldPadding(
+    [{ id: "g1", shaderId: "liquid-glass", enabled: true, params: { u_bevel: 20 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(glassPad, { left: 22, top: 22, right: 22, bottom: 22, hasCustom: false });
+
+  const outlineOutside = computeFxWorldPadding(
+    [{ id: "o1", shaderId: "outline", enabled: true, params: { u_width: 10, u_placement: 0 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(outlineOutside, { left: 12, top: 12, right: 12, bottom: 12, hasCustom: false });
+
+  const outlineInside = computeFxWorldPadding(
+    [{ id: "o2", shaderId: "outline", enabled: true, params: { u_width: 10, u_placement: 1 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(outlineInside, { left: 0, top: 0, right: 0, bottom: 0, hasCustom: false });
+
+  const outlineCenter = computeFxWorldPadding(
+    [{ id: "o3", shaderId: "outline", enabled: true, params: { u_width: 10, u_placement: 2 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(outlineCenter, { left: 7, top: 7, right: 7, bottom: 7, hasCustom: false });
+
+  const firePad = computeFxWorldPadding(
+    [{ id: "f1", shaderId: "fire", enabled: true, params: { u_height: 50 } }],
+    1280,
+    720,
+  );
+  assert.equal(firePad.hasCustom, false);
+  assert.ok(firePad.top >= 66 && firePad.left >= 30 && firePad.bottom >= 12);
+
+  const caPad = computeFxWorldPadding(
+    [{ id: "ca1", shaderId: "chromatic-aberration", enabled: true, params: { u_distance: 10, u_angle: 0 } }],
+    1280,
+    720,
+  );
+  assert.deepEqual(caPad, { left: 12, top: 2, right: 12, bottom: 2, hasCustom: false });
+
   const customPad = computeFxWorldPadding(
     [{ id: "3", shaderId: "custom-1", enabled: true, params: {} }],
     1280,
@@ -196,6 +331,21 @@ check("shaderTimeDependencies identifies static vs time/frame-driven shaders", (
   assert.deepEqual(byId.get("pixelate"), { usesTime: false, usesFrame: false });
   assert.deepEqual(byId.get("shine"), { usesTime: true, usesFrame: false });
   assert.deepEqual(byId.get("line-boil"), { usesTime: false, usesFrame: true });
+  assert.deepEqual(byId.get("fire"), { usesTime: true, usesFrame: true });
+  assert.deepEqual(byId.get("liquid-glass"), { usesTime: false, usesFrame: false });
+  assert.equal(shaderUsesBackdrop(BUILTIN_SHADERS.find((s) => s.id === "liquid-glass")!.code), true);
+  assert.equal(shaderUsesBackdrop(BUILTIN_SHADERS.find((s) => s.id === "blur")!.code), false);
+  assert.equal(
+    shaderUsesBackdrop("// u_backdrop sampleBackdrop\nvec4 effect(vec2 uv){return texture(u_tex,uv);}"),
+    false,
+  );
+  const glassExpanded = expandBuiltinPasses("liquid-glass", {});
+  assert.equal(glassExpanded?.some((p) => shaderUsesBackdrop(p.code)), true);
+  assert.deepEqual(byId.get("outline"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("glow"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("color-adjust"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("chromatic-aberration"), { usesTime: false, usesFrame: false });
+  assert.deepEqual(byId.get("halftone"), { usesTime: false, usesFrame: false });
   assert.deepEqual(
     shaderTimeDependencies("// u_time u_frame\n/* u_time */\nvec4 effect(vec2 uv){return texture(u_tex,uv);}"),
     { usesTime: false, usesFrame: false },

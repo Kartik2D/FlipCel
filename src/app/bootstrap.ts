@@ -494,6 +494,11 @@ class App {
           this.historyManager.snapshot("Layer FX");
         }
       },
+      resetLayerFxParams: (layerId, fxId) => {
+        if (this.documentManager.resetLayerFxParams(layerId, fxId)) {
+          this.historyManager.snapshot("Reset Layer FX");
+        }
+      },
       createCustomShader: (layerId, name, code, replaceFxId) => {
         const shader = this.documentManager.createCustomShader(name, code);
         let fxId: string | null = null;

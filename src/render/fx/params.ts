@@ -24,6 +24,7 @@ export const RESERVED_UNIFORMS = new Set([
   "u_uv_to_stage",
   "u_stage_to_uv",
   "u_src",
+  "u_backdrop",
 ]);
 
 function stripBlockComments(code: string): string {
@@ -86,13 +87,23 @@ export function parseShaderParams(code: string): ShaderParamSpec[] {
         ? "color"
         : glslType;
 
+    const rawOptions =
+      type === "float" && meta.options
+        ? meta.options
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const options = rawOptions.length >= 2 ? rawOptions : undefined;
+
     const minNum = Number(meta.min);
     const maxNum = Number(meta.max);
     const stepNum = Number(meta.step);
-    const min = Number.isFinite(minNum) ? minNum : 0;
-    const max = Number.isFinite(maxNum) ? maxNum : 1;
-    const step =
-      Number.isFinite(stepNum) && stepNum > 0
+    const min = options ? 0 : Number.isFinite(minNum) ? minNum : 0;
+    const max = options ? options.length - 1 : Number.isFinite(maxNum) ? maxNum : 1;
+    const step = options
+      ? 1
+      : Number.isFinite(stepNum) && stepNum > 0
         ? stepNum
         : type === "bool"
           ? 1
@@ -103,8 +114,22 @@ export function parseShaderParams(code: string): ShaderParamSpec[] {
       const rawDef = meta.default?.toLowerCase();
       def = rawDef === "1" || rawDef === "true" ? 1 : 0;
     } else if (type === "float") {
-      const n = Number(meta.default);
-      def = Number.isFinite(n) ? n : Math.min(max, Math.max(min, 0.5));
+      if (options) {
+        const n = Number(meta.default);
+        if (Number.isFinite(n)) {
+          def = Math.round(Math.max(0, Math.min(options.length - 1, n)));
+        } else if (meta.default) {
+          const idx = options.findIndex(
+            (opt) => opt.toLowerCase() === meta.default!.toLowerCase(),
+          );
+          def = idx >= 0 ? idx : 0;
+        } else {
+          def = 0;
+        }
+      } else {
+        const n = Number(meta.default);
+        def = Number.isFinite(n) ? n : Math.min(max, Math.max(min, 0.5));
+      }
     } else if (type === "vec2") {
       const list = meta.default ? parseNumberList(meta.default) : null;
       def = list && list.length >= 2 ? [list[0]!, list[1]!] : [0.5, 0.5];
@@ -124,6 +149,7 @@ export function parseShaderParams(code: string): ShaderParamSpec[] {
       min: Math.min(min, max),
       max: Math.max(min, max),
       step,
+      ...(options ? { options } : {}),
     });
   }
 
@@ -149,13 +175,22 @@ export function resolveParams(
         typeof raw === "number" && Number.isFinite(raw)
           ? raw
           : (spec.default as number);
-      out[spec.name] = clamp(n, spec.min, spec.max);
+      const clamped = clamp(n, spec.min, spec.max);
+      out[spec.name] = spec.options ? Math.round(clamped) : clamped;
     } else if (spec.type === "vec2") {
       const def = spec.default as number[];
       const arr = Array.isArray(raw) ? raw : def;
       out[spec.name] = [
         clamp(Number.isFinite(arr[0]) ? arr[0]! : def[0]!, spec.min, spec.max),
         clamp(Number.isFinite(arr[1]) ? arr[1]! : def[1]!, spec.min, spec.max),
+      ];
+    } else if (spec.type === "vec3") {
+      const def = spec.default as number[];
+      const arr = Array.isArray(raw) ? raw : def;
+      out[spec.name] = [
+        clamp(Number.isFinite(arr[0]) ? arr[0]! : def[0]!, spec.min, spec.max),
+        clamp(Number.isFinite(arr[1]) ? arr[1]! : def[1]!, spec.min, spec.max),
+        clamp(Number.isFinite(arr[2]) ? arr[2]! : def[2]!, spec.min, spec.max),
       ];
     } else {
       const def = spec.default as number[];

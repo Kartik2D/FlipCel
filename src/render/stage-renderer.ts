@@ -55,7 +55,12 @@ import { scheduler, Surface } from "./frame-scheduler";
 import type { SelectionHandle } from "./selection-types";
 import { cloneFxEntry, type LayerFxEntry } from "./fx/types";
 import { computeFxWorldPadding, expandBuiltinPasses } from "./fx/builtins";
-import { LayerFxProcessor, shaderTimeDependencies, type FxPassInput } from "./fx/fx-processor";
+import {
+  LayerFxProcessor,
+  shaderTimeDependencies,
+  shaderUsesBackdrop,
+  type FxPassInput,
+} from "./fx/fx-processor";
 import { GlVectorRenderer } from "./gl-vector-renderer";
 import {
   overlappedTileRange,
@@ -399,16 +404,44 @@ export class StageRenderer {
     this.requestRender();
   }
 
+  private fxListHasTimeDependency(fx?: readonly LayerFxEntry[]): boolean {
+    if (!fx || fx.length === 0) return false;
+    for (const entry of fx) {
+      if (!entry.enabled) continue;
+      const code = this.shaderResolver(entry.shaderId);
+      if (!code) continue;
+      const deps = shaderTimeDependencies(code);
+      if (deps.usesTime || deps.usesFrame) return true;
+    }
+    return false;
+  }
+
+  private symbolHasTimeDependentFx(symbolId: string, seen: Set<string>): boolean {
+    if (seen.has(symbolId)) return false;
+    seen.add(symbolId);
+    const symbol = this.resolver.getSymbol(symbolId);
+    if (!symbol) return false;
+    for (const track of symbol.tracks) {
+      if (!track.visible) continue;
+      if (this.fxListHasTimeDependency(track.fx)) return true;
+      if (track.symbolId && this.symbolHasTimeDependentFx(track.symbolId, seen)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private hasAnyTimeDependentFx(): boolean {
+    let seenSymbols: Set<string> | null = null;
     for (const id of this.order) {
       const layer = this.layers.get(id);
-      if (!layer?.visible || layer.fx.length === 0) continue;
-      for (const entry of layer.fx) {
-        if (!entry.enabled) continue;
-        const code = this.shaderResolver(entry.shaderId);
-        if (!code) continue;
-        const deps = shaderTimeDependencies(code);
-        if (deps.usesTime || deps.usesFrame) return true;
+      if (!layer?.visible) continue;
+      if (this.fxListHasTimeDependency(layer.fx)) return true;
+      for (const cell of layer.cells) {
+        for (const inst of cell.instances) {
+          seenSymbols ??= new Set();
+          if (this.symbolHasTimeDependentFx(inst.symbol, seenSymbols)) return true;
+        }
       }
     }
     return false;
@@ -2320,6 +2353,20 @@ export class StageRenderer {
       return;
     }
 
+    if (passes.some((p) => shaderUsesBackdrop(p.code))) {
+      this.dropLayerFxCache(layer);
+      this.drawUncachedWithFx(
+        targetCtx,
+        (c) => drawInto(c, view, zoom),
+        view,
+        layer.fx,
+        time,
+        frame,
+        targetCtx.canvas,
+      );
+      return;
+    }
+
     const stage = stageStore.get();
     const rawBounds = this.getFxLayerBounds(layer, elapsed, stage.width, stage.height);
     const pad = computeFxWorldPadding(layer.fx, stage.width, stage.height);
@@ -2442,6 +2489,7 @@ export class StageRenderer {
     fx: readonly LayerFxEntry[],
     time: number,
     frame: number,
+    backdrop: HTMLCanvasElement | null = null,
   ): void {
     const passes = this.resolveEnabledPasses(fx);
     if (passes.length === 0) {
@@ -2465,6 +2513,7 @@ export class StageRenderer {
         view,
         stageWidth: stage.width,
         stageHeight: stage.height,
+        backdrop: backdrop ?? targetCtx.canvas,
       });
       targetCtx.setTransform(1, 0, 0, 1, 0, 0);
       targetCtx.drawImage(processed ?? borrowed.canvas, 0, 0, w, h, 0, 0, w, h);
@@ -2728,6 +2777,24 @@ export class StageRenderer {
     alpha: number,
     passes: readonly FxPassInput[],
   ): void {
+    if (passes.some((p) => shaderUsesBackdrop(p.code))) {
+      const prev = ctx.globalAlpha;
+      ctx.globalAlpha = alpha;
+      this.drawUncachedWithFx(
+        ctx,
+        (target) => {
+          if (l.instance) this.drawInstance(target, l.instance, m, l.playback, depth + 1, 1, null);
+          else this.drawContent(target, l.json, m, l.playback, depth + 1, 1, null);
+        },
+        m,
+        l.fx ?? [],
+        this.timelineTime,
+        this.timelineFrame,
+        ctx.canvas,
+      );
+      ctx.globalAlpha = prev;
+      return;
+    }
     const stage = stageStore.get();
     const rawBounds = this.resolvedLayerBounds(l, depth + 1);
     const pad = computeFxWorldPadding(l.fx ?? [], stage.width, stage.height);
@@ -2805,9 +2872,16 @@ export class StageRenderer {
         canvas.width = pw;
         canvas.height = ph;
         sctx.drawImage(src, 0, 0, pw, ph, 0, 0, pw, ph);
-        if (this.symbolFxCache.size >= 8) {
+        if (this.symbolFxCache.size >= 16) {
           const oldest = this.symbolFxCache.keys().next().value;
-          if (oldest !== undefined) this.symbolFxCache.delete(oldest);
+          if (oldest !== undefined) {
+            const evicted = this.symbolFxCache.get(oldest);
+            if (evicted) {
+              evicted.canvas.width = 0;
+              evicted.canvas.height = 0;
+            }
+            this.symbolFxCache.delete(oldest);
+          }
         }
         stamp = { canvas, ctx: sctx, rx, ry, worldW, worldH, pw, ph };
         this.symbolFxCache.set(key, stamp);

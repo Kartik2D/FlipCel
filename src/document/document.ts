@@ -3803,6 +3803,16 @@ export class DocumentManager {
     return true;
   }
 
+  resetLayerFxParams(layerId: string, fxId: string): boolean {
+    const track = this.getTrack(layerId);
+    const entry = track?.fx?.find((e) => e.id === fxId);
+    if (!track || !entry || Object.keys(entry.params).length === 0) return false;
+    entry.params = {};
+    this.renderer.setLayerFx(track.id, track.fx ?? []);
+    this.bumpFxRevision();
+    return true;
+  }
+
   listCustomShaders(): CustomShaderDef[] {
     return [...this.shaders.values()].map((s) => ({ ...s }));
   }

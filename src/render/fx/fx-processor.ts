@@ -26,6 +26,8 @@ export interface FxRenderContext {
   view: Affine;
   stageWidth: number;
   stageHeight: number;
+  /** Optional canvas of already-composited layers beneath this layer for `u_backdrop`. */
+  backdrop?: HTMLCanvasElement | null;
 }
 
 export interface StageUvMatrices {
@@ -108,6 +110,14 @@ export function shaderTimeDependencies(code: string): { usesTime: boolean; usesF
   };
 }
 
+/** Detect whether a GLSL snippet samples the already-composited backdrop beneath the layer. */
+export function shaderUsesBackdrop(code: string): boolean {
+  const stripped = code
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  return /\bu_backdrop\b|\bsampleBackdrop\b/.test(stripped);
+}
+
 const VERTEX_SHADER_SRC = `#version 300 es
 precision highp float;
 uniform float u_flip_out;
@@ -127,6 +137,7 @@ precision highp float;
 in vec2 v_uv;
 out vec4 outColor;
 uniform sampler2D u_tex;
+uniform sampler2D u_backdrop;
 uniform vec2 u_resolution;
 uniform float u_time;
 uniform float u_frame;
@@ -138,10 +149,22 @@ vec2 stageUV(vec2 uv) {
   return (u_uv_to_stage * vec3(uv, 1.0)).xy;
 }
 
+vec2 worldPxToUv(vec2 worldPx) {
+  return (u_stage_to_uv * vec3(worldPx / max(u_stage_size, vec2(1.0)), 0.0)).xy;
+}
+
+vec4 sampleTex(sampler2D tex, vec2 uv) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+  return texture(tex, uv);
+}
+
+vec4 sampleBackdrop(vec2 uv) {
+  return sampleTex(u_backdrop, uv);
+}
+
 vec4 sampleStage(vec2 stUv) {
   vec2 uv = (u_stage_to_uv * vec3(stUv, 1.0)).xy;
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
-  return texture(u_tex, uv);
+  return sampleTex(u_tex, uv);
 }
 `;
 
@@ -178,9 +201,12 @@ interface FxSizeSlot {
   fboTex: [WebGLTexture, WebGLTexture] | null;
   /** Copy of a ping-pong target when a later pass must both read and replace it. */
   holdTex: WebGLTexture | null;
+  /** Uploaded snapshot of already-composited layers beneath this layer. */
+  backdropTex: WebGLTexture | null;
 }
 
 const MAX_PROGRAM_CACHE = 64;
+const MAX_ERROR_CACHE = 16;
 const MAX_SIZE_SLOTS = 6;
 
 export class LayerFxProcessor {
@@ -192,6 +218,7 @@ export class LayerFxProcessor {
   private canvasW = 0;
   private canvasH = 0;
   private programs = new Map<string, CompiledProgram>();
+  private failedPrograms = new Map<string, CompiledProgram>();
   private unavailable = false;
 
   private ensureContext(): WebGL2RenderingContext | null {
@@ -249,6 +276,7 @@ export class LayerFxProcessor {
     this.canvasW = 0;
     this.canvasH = 0;
     this.programs.clear();
+    this.failedPrograms.clear();
   }
 
   private createImmutableTexture(
@@ -278,6 +306,7 @@ export class LayerFxProcessor {
       gl.deleteFramebuffer(slot.fbos[1]);
     }
     if (slot.holdTex) gl.deleteTexture(slot.holdTex);
+    if (slot.backdropTex) gl.deleteTexture(slot.backdropTex);
   }
 
   private acquireSlot(
@@ -303,7 +332,7 @@ export class LayerFxProcessor {
       }
       const sourceTex = this.createImmutableTexture(gl, w, h);
       if (!sourceTex) return null;
-      slot = { w, h, sourceTex, fbos: null, fboTex: null, holdTex: null };
+      slot = { w, h, sourceTex, fbos: null, fboTex: null, holdTex: null, backdropTex: null };
       this.slots.set(key, slot);
     }
 
@@ -357,44 +386,52 @@ export class LayerFxProcessor {
     return { shader, error: null };
   }
 
+  private cacheFailedProgram(userCode: string, entry: CompiledProgram): CompiledProgram {
+    if (this.failedPrograms.size >= MAX_ERROR_CACHE) {
+      const oldestKey = this.failedPrograms.keys().next().value;
+      if (oldestKey !== undefined) this.failedPrograms.delete(oldestKey);
+    }
+    this.failedPrograms.set(userCode, entry);
+    return entry;
+  }
+
   private getProgram(gl: WebGL2RenderingContext, userCode: string): CompiledProgram {
     const cached = this.programs.get(userCode);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU position on hit.
+      this.programs.delete(userCode);
+      this.programs.set(userCode, cached);
+      return cached;
+    }
 
-    if (this.programs.size >= MAX_PROGRAM_CACHE) {
-      const oldestKey = this.programs.keys().next().value;
-      if (oldestKey !== undefined) {
-        const old = this.programs.get(oldestKey);
-        if (old?.program) gl.deleteProgram(old.program);
-        this.programs.delete(oldestKey);
-      }
+    const failed = this.failedPrograms.get(userCode);
+    if (failed) {
+      this.failedPrograms.delete(userCode);
+      this.failedPrograms.set(userCode, failed);
+      return failed;
     }
 
     const specs = parseShaderParams(userCode);
     const fullSrc = buildFragmentSource(userCode);
     const frag = this.compileStage(gl, gl.FRAGMENT_SHADER, fullSrc);
     if (!frag.shader || !this.vertexShader) {
-      const entry: CompiledProgram = {
+      return this.cacheFailedProgram(userCode, {
         program: null,
         error: frag.error ?? "Vertex shader unavailable",
         specs,
         uniforms: new Map(),
-      };
-      this.programs.set(userCode, entry);
-      return entry;
+      });
     }
 
     const program = gl.createProgram();
     if (!program) {
       gl.deleteShader(frag.shader);
-      const entry: CompiledProgram = {
+      return this.cacheFailedProgram(userCode, {
         program: null,
         error: "Could not create WebGL program",
         specs,
         uniforms: new Map(),
-      };
-      this.programs.set(userCode, entry);
-      return entry;
+      });
     }
 
     gl.attachShader(program, this.vertexShader);
@@ -405,14 +442,21 @@ export class LayerFxProcessor {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program) || "Program link failed";
       gl.deleteProgram(program);
-      const entry: CompiledProgram = {
+      return this.cacheFailedProgram(userCode, {
         program: null,
         error: adjustErrorLineNumbers(log.trim()),
         specs,
         uniforms: new Map(),
-      };
-      this.programs.set(userCode, entry);
-      return entry;
+      });
+    }
+
+    if (this.programs.size >= MAX_PROGRAM_CACHE) {
+      const oldestKey = this.programs.keys().next().value;
+      if (oldestKey !== undefined) {
+        const old = this.programs.get(oldestKey);
+        if (old?.program) gl.deleteProgram(old.program);
+        this.programs.delete(oldestKey);
+      }
     }
 
     const uniforms = new Map<string, WebGLUniformLocation | null>();
@@ -420,6 +464,7 @@ export class LayerFxProcessor {
       "u_flip_out",
       "u_tex",
       "u_src",
+      "u_backdrop",
       "u_resolution",
       "u_time",
       "u_frame",
@@ -481,6 +526,23 @@ export class LayerFxProcessor {
     gl.bindTexture(gl.TEXTURE_2D, slot.sourceTex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
 
+    let hasBackdrop = false;
+    if (
+      ctx.backdrop &&
+      ctx.backdrop.width === w &&
+      ctx.backdrop.height === h &&
+      compiled.some(({ entry }) => entry.uniforms.get("u_backdrop") != null)
+    ) {
+      if (!slot.backdropTex) slot.backdropTex = this.createImmutableTexture(gl, w, h);
+      if (slot.backdropTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, slot.backdropTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, ctx.backdrop);
+        gl.activeTexture(gl.TEXTURE0);
+        hasBackdrop = true;
+      }
+    }
+
     const { uvToStage, stageToUv } = computeStageUvMatrices(
       ctx.view,
       w,
@@ -523,6 +585,13 @@ export class LayerFxProcessor {
       if (flipLoc) gl.uniform1f(flipLoc, isLast ? -1.0 : 1.0);
       const texLoc = u.get("u_tex");
       if (texLoc) gl.uniform1i(texLoc, 0);
+      const backdropLoc = u.get("u_backdrop");
+      if (backdropLoc) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, hasBackdrop && slot.backdropTex ? slot.backdropTex : slot.sourceTex);
+        gl.uniform1i(backdropLoc, 2);
+        gl.activeTexture(gl.TEXTURE0);
+      }
       if (pass.holdSource && inputFbo) {
         if (!slot.holdTex) slot.holdTex = this.createImmutableTexture(gl, w, h);
         if (slot.holdTex) {
