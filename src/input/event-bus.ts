@@ -86,6 +86,10 @@ export const Events = {
 
   // Timeline
   PLAY_TOGGLE: "timeline:play-toggle",
+  /** F5 / Shift+F5 or ] / [: ripple-add or ripple-remove 1 frame of hold. */
+  HOLD_STEP: "timeline:hold-step",
+  /** Alt+ArrowLeft / Alt+ArrowRight: nudge selected frames by 1 frame. */
+  FRAME_NUDGE: "timeline:frame-nudge",
   TOGGLE_PANELS: "ui:toggle-panels",
   /** Delete / Backspace: remove the current selection. */
   DELETE_SELECTION: "edit:delete-selection",

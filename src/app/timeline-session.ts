@@ -379,6 +379,22 @@ export class TimelineSession {
     }
   }
 
+  async onKeyframeHoldResize(
+    layerId: string,
+    keyframeStart: number,
+    newHoldUntil: number,
+  ): Promise<void> {
+    const { documentManager, historyManager, requestRedraw } = this.deps;
+    if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) {
+      return;
+    }
+    await this.commitLiveEdits();
+    if (documentManager.resizeKeyframeHoldRipple(layerId, keyframeStart, newHoldUntil)) {
+      historyManager.snapshot("Resize hold");
+      requestRedraw();
+    }
+  }
+
   onKeyframeTweenSet(layerId: string, frame: number, tween: KeyframeTween | null): void {
     const { documentManager, historyManager, requestRedraw } = this.deps;
     if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;

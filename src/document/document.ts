@@ -2202,6 +2202,68 @@ export class DocumentManager {
   }
 
   /**
+   * Resize the hold span of the keyframe starting at `keyframeStart` to end at
+   * `newHoldUntil` (inclusive), ripple-shifting all subsequent keyframes (and
+   * symbol goto markers) on the same track by the same delta. Grows timeline
+   * duration automatically if pushed past the current end. Returns true if changed.
+   */
+  resizeKeyframeHoldRipple(
+    layerId: string,
+    keyframeStart: number,
+    newHoldUntil: number,
+  ): boolean {
+    const track = this.requireKeyframeTrack(layerId);
+    if (!track) return false;
+    const idx = track.keyframes.findIndex((k) => k.frameIndex === keyframeStart);
+    if (idx < 0) return false;
+    const kf = track.keyframes[idx]!;
+    if (kf.contentId === EMPTY_CONTENT_ID) return false;
+
+    const oldHoldUntil = kf.holdUntil;
+    const clampedEnd = Math.max(kf.frameIndex, Math.min(9998, Math.round(newHoldUntil)));
+    const delta = clampedEnd - oldHoldUntil;
+    if (delta === 0) return false;
+
+    // Ensure ripple-push doesn't exceed the 9999 max frame limit.
+    const lastKf = track.keyframes[track.keyframes.length - 1]!;
+    const maxAllowedDelta = 9998 - lastKf.holdUntil;
+    const appliedDelta = delta > 0 ? Math.min(delta, maxAllowedDelta) : delta;
+    if (appliedDelta === 0) return false;
+
+    kf.holdUntil = oldHoldUntil + appliedDelta;
+    if (kf.holdUntil <= kf.frameIndex) {
+      delete kf.tween;
+    }
+
+    for (let i = idx + 1; i < track.keyframes.length; i++) {
+      const later = track.keyframes[i]!;
+      later.frameIndex += appliedDelta;
+      later.holdUntil += appliedDelta;
+    }
+
+    if (track.gotos?.length) {
+      assignGotos(
+        track,
+        track.gotos.map((g) =>
+          g.frame > oldHoldUntil ? { ...g, frame: g.frame + appliedDelta } : g,
+        ),
+      );
+    }
+
+    const maxTrackEnd = track.keyframes.reduce(
+      (max, k) => Math.max(max, k.holdUntil),
+      0,
+    );
+    if (maxTrackEnd >= this.duration) {
+      this.duration = Math.min(9999, maxTrackEnd + 1);
+    }
+
+    this.reloadCurrentFrame();
+    this.publish();
+    return true;
+  }
+
+  /**
    * Turn a classic tween on or off for the symbol keyframe covering `frame`.
    * Enabling a one-frame keyframe extends its hold up to the next drawing
    * so the tween has a span. Returns true when the track changed.

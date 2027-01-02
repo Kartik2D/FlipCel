@@ -549,6 +549,33 @@ export class UnifiedInputManager {
       return;
     }
 
+    // Timeline timing shortcuts: F5 / Shift+F5 or ] / [ ripple hold ±1 frame;
+    // Alt+ArrowLeft / Alt+ArrowRight nudges selected frames ±1 frame.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "F5") {
+        e.preventDefault();
+        bus.emit(Events.HOLD_STEP, e.shiftKey ? -1 : 1);
+        return;
+      }
+      if (!e.shiftKey && e.key === "]") {
+        e.preventDefault();
+        bus.emit(Events.HOLD_STEP, 1);
+        return;
+      }
+      if (!e.shiftKey && e.key === "[") {
+        e.preventDefault();
+        bus.emit(Events.HOLD_STEP, -1);
+        return;
+      }
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        bus.emit(Events.FRAME_NUDGE, e.key === "ArrowRight" ? 1 : -1);
+        return;
+      }
+    }
+
     const action = matchChordAction(e);
     if (!action) return;
 

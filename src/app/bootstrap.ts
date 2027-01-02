@@ -855,6 +855,12 @@ class App {
     bus.on(Events.UNDO, () => this.onUndo());
     bus.on(Events.REDO, () => this.onRedo());
     bus.on(Events.PLAY_TOGGLE, () => this.onPlayToggle());
+    bus.on(Events.HOLD_STEP, (delta: number) =>
+      this.onHoldStepShortcut(delta >= 0 ? 1 : -1),
+    );
+    bus.on(Events.FRAME_NUDGE, (delta: number) =>
+      this.onFrameNudgeShortcut(delta >= 0 ? 1 : -1),
+    );
     bus.on(Events.TOGGLE_PANELS, () => this.topBarPanel?.toggleAllPanels());
     bus.on(Events.DELETE_SELECTION, () => this.onDeleteSelection());
     bus.on(Events.CONVERT_TO_SYMBOL, () => this.convertSelectionToSymbol());
@@ -957,6 +963,8 @@ class App {
       onEditMultipleFramesToggle: (enabled, layerIds, layerId, start, end) =>
         this.onEditMultipleFramesToggle(enabled, layerIds, layerId, start, end),
       onKeyframeHoldToggle: (layerId, frame) => this.onKeyframeHoldToggle(layerId, frame),
+      onKeyframeHoldResize: (layerId, keyframeStart, newHoldUntil) =>
+        this.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil),
       onKeyframeTweenSet: (layerId, frame, tween) =>
         this.timelineSession.onKeyframeTweenSet(layerId, frame, tween),
       onTagAdd: (start, end) => this.timelineSession.onTagAdd(start, end),
@@ -2919,6 +2927,82 @@ class App {
 
   private onKeyframeHoldToggle(layerId: string, frame: number) {
     this.timelineSession.onKeyframeHoldToggle(layerId, frame);
+  }
+
+  private onKeyframeHoldResize(
+    layerId: string,
+    keyframeStart: number,
+    newHoldUntil: number,
+  ) {
+    void this.timelineSession.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil);
+  }
+
+  private onHoldStepShortcut(delta: 1 | -1) {
+    const sel = this.layersPanel.getFrameSelection();
+    const t = timelineStore.get();
+    const layerId =
+      sel?.layerIds.length === 1
+        ? sel.layerIds[0]!
+        : this.timelineSession.timelineTargetLayerId();
+    if (!layerId) return;
+    if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;
+    const track = t.tracks.find((tr) => tr.id === layerId);
+    if (!track) return;
+    const targetFrame = sel ? sel.end : t.currentFrame;
+    const kf = track.keyframes.find(
+      (k) => !k.blank && k.frame <= targetFrame && Math.min(k.holdUntil, t.duration - 1) >= targetFrame,
+    );
+    if (!kf) return;
+    const spanEnd = Math.min(kf.holdUntil, t.duration - 1);
+    const nextEnd = Math.max(kf.frame, Math.min(9998, spanEnd + delta));
+    if (nextEnd === spanEnd) return;
+    void this.timelineSession.onKeyframeHoldResize(layerId, kf.frame, nextEnd);
+    if (sel && sel.layerIds.length === 1 && sel.layerIds[0] === layerId && sel.end === spanEnd) {
+      this.layersPanel.setFrameSelection(
+        {
+          layerIds: sel.layerIds,
+          start: sel.start,
+          end: nextEnd,
+        },
+        { openActions: false },
+      );
+    }
+  }
+
+  private onFrameNudgeShortcut(delta: 1 | -1) {
+    const sel = this.layersPanel.getFrameSelection();
+    const t = timelineStore.get();
+    const layerIds = sel?.layerIds.length
+      ? sel.layerIds
+      : (() => {
+          const active = this.timelineSession.timelineTargetLayerId();
+          return active ? [active] : [];
+        })();
+    if (layerIds.length === 0) return;
+    const start = sel ? sel.start : t.currentFrame;
+    const end = sel ? sel.end : t.currentFrame;
+    const clampedDelta =
+      delta < 0
+        ? Math.max(delta, -start)
+        : Math.min(delta, Math.max(0, t.duration - 1 - end));
+    if (clampedDelta === 0) return;
+    void this.timelineSession.onFramesMove(
+      layerIds,
+      layerIds[0],
+      start,
+      end,
+      clampedDelta,
+    );
+    if (sel) {
+      this.layersPanel.setFrameSelection(
+        {
+          layerIds: sel.layerIds,
+          start: start + clampedDelta,
+          end: end + clampedDelta,
+        },
+        { openActions: false },
+      );
+    }
   }
 
   private onKeyframeRemove(

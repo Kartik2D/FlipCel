@@ -1,6 +1,7 @@
 import { LitElement, html, css, nothing, type PropertyValues } from "lit";
-import { customElement, property } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import type { ContextualActionMenuItem } from "../../editing/contextual-actions";
+import { phosphorIcon } from "../icons/phosphor";
 
 // ============================================================
 // Functions Panel (appears on selection / 3D Stamp)
@@ -12,6 +13,7 @@ export class FlipCelFunctionsPanel extends LitElement {
   @property({ type: Number }) x = 0;
   @property({ type: Number }) y = 0;
   @property({ attribute: false }) functions: ContextualActionMenuItem[] = [];
+  @state() private overflowOpen = false;
   private activeDrag:
     | {
         id: string;
@@ -119,6 +121,80 @@ export class FlipCelFunctionsPanel extends LitElement {
       letter-spacing: -0.04em;
       opacity: 0.55;
     }
+
+    .fn-btn.icon-only {
+      min-width: 28px;
+      padding: 5px 6px;
+    }
+
+    .fn-btn svg {
+      display: block;
+    }
+
+    .fn-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .fn-overflow-shell {
+      min-width: 156px;
+    }
+
+    .fn-overflow-face {
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: flex-start;
+      flex-wrap: nowrap;
+      gap: 1px;
+      padding: 4px;
+    }
+
+    .fn-overflow-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 100%;
+      min-height: 26px;
+      padding: 4px 8px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--flipcel-text-primary, #1a1a1a);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      text-align: left;
+      white-space: nowrap;
+      cursor: pointer;
+      box-sizing: border-box;
+      transition: background 80ms ease;
+    }
+
+    .fn-overflow-item svg {
+      display: block;
+      flex: 0 0 auto;
+      opacity: 0.8;
+    }
+
+    .fn-overflow-item:hover {
+      background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
+    }
+
+    .fn-overflow-item.negative {
+      color: var(--flipcel-negative, #af5b5b);
+    }
+
+    .fn-overflow-item.negative:hover {
+      background: var(--flipcel-panel-active-negative, rgba(255, 122, 122, 0.58));
+    }
+
+    .fn-overflow-divider {
+      height: 1px;
+      margin: 3px 6px;
+      background: color-mix(in srgb, var(--flipcel-text-primary, #888) 14%, transparent);
+    }
   `;
 
   connectedCallback() {
@@ -152,6 +228,7 @@ export class FlipCelFunctionsPanel extends LitElement {
 
   close(reason: "dismissed" | "hidden" = "hidden") {
     this.open = false;
+    this.overflowOpen = false;
     this.dispatchEvent(new CustomEvent("functions-close", {
       detail: { reason },
       bubbles: true,
@@ -176,11 +253,15 @@ export class FlipCelFunctionsPanel extends LitElement {
 
   updated(changed: PropertyValues) {
     super.updated(changed);
+    if (changed.has("open") && !this.open && this.overflowOpen) {
+      this.overflowOpen = false;
+    }
     if (
       changed.has("x") ||
       changed.has("y") ||
       changed.has("open") ||
-      changed.has("functions")
+      changed.has("functions") ||
+      changed.has("overflowOpen")
     ) {
       this.clampPosition();
       if (this.open) {
@@ -292,35 +373,81 @@ export class FlipCelFunctionsPanel extends LitElement {
   }
 
   render() {
+    const primary = this.functions.filter((fn) => !fn.overflow);
+    const overflow = this.functions.filter((fn) => fn.overflow);
     return html`
-      <div class="fn-shell">
-        <div class="fn-face">
-          ${this.functions.map(
-            (fn) => html`
-              <button
-                type="button"
-                class="fn-btn ${fn.negative ? "negative" : ""} ${fn.draggable ? "draggable" : ""} ${fn.active ? "active" : ""}"
-                title=${fn.draggable
-                  ? `${fn.name} (${fn.dragHintTitle ?? (fn.dragAxis === "1d" ? "drag to adjust" : "drag to place")})`
-                  : fn.name}
-                aria-label=${fn.name}
-                aria-pressed=${fn.active ? "true" : "false"}
-                @pointerdown=${(e: PointerEvent) => this.onFunctionPointerDown(fn, e)}
-                @pointermove=${(e: PointerEvent) => this.onFunctionPointerMove(fn, e)}
-                @pointerup=${(e: PointerEvent) => this.onFunctionPointerUp(fn, e)}
-                @pointercancel=${(e: PointerEvent) => this.onFunctionPointerCancel(fn, e)}
-                @click=${() => this.onFunction(fn.id)}
-              >
-                <span>${fn.name}</span>
-                ${fn.draggable
-                  ? html`<span class="fn-drag-hint" aria-hidden="true">${
-                      fn.dragAxis === "1d" ? "↔" : "↔↕"
-                    }</span>`
-                  : nothing}
-              </button>
-            `
-          )}
+      <div class="fn-stack">
+        <div class="fn-shell">
+          <div class="fn-face">
+            ${primary.map(
+              (fn) => html`
+                <button
+                  type="button"
+                  class="fn-btn ${fn.negative ? "negative" : ""} ${fn.draggable ? "draggable" : ""} ${fn.active ? "active" : ""} ${fn.iconOnly ? "icon-only" : ""}"
+                  title=${fn.draggable
+                    ? `${fn.name} (${fn.dragHintTitle ?? (fn.dragAxis === "1d" ? "drag to adjust" : "drag to place")})`
+                    : fn.name}
+                  aria-label=${fn.name}
+                  aria-pressed=${fn.active ? "true" : "false"}
+                  @pointerdown=${(e: PointerEvent) => this.onFunctionPointerDown(fn, e)}
+                  @pointermove=${(e: PointerEvent) => this.onFunctionPointerMove(fn, e)}
+                  @pointerup=${(e: PointerEvent) => this.onFunctionPointerUp(fn, e)}
+                  @pointercancel=${(e: PointerEvent) => this.onFunctionPointerCancel(fn, e)}
+                  @click=${() => this.onFunction(fn.id)}
+                >
+                  ${fn.icon && fn.iconOnly
+                    ? phosphorIcon(fn.icon, 15)
+                    : html`<span>${fn.name}</span>`}
+                  ${fn.draggable
+                    ? html`<span class="fn-drag-hint" aria-hidden="true">${
+                        fn.dragAxis === "1d" ? "↔" : "↔↕"
+                      }</span>`
+                    : nothing}
+                </button>
+              `
+            )}
+            ${overflow.length > 0
+              ? html`
+                  <button
+                    type="button"
+                    class="fn-btn icon-only ${this.overflowOpen ? "active" : ""}"
+                    title="More actions"
+                    aria-label="More actions"
+                    aria-expanded=${this.overflowOpen ? "true" : "false"}
+                    @click=${(e: Event) => {
+                      e.stopPropagation();
+                      this.overflowOpen = !this.overflowOpen;
+                    }}
+                  >${phosphorIcon("dots-three", 15)}</button>
+                `
+              : nothing}
+          </div>
         </div>
+        ${this.overflowOpen && overflow.length > 0
+          ? html`
+              <div class="fn-shell fn-overflow-shell">
+                <div class="fn-face fn-overflow-face">
+                  ${overflow.map(
+                    (fn, idx) => html`
+                      ${fn.dividerBefore && idx > 0
+                        ? html`<div class="fn-overflow-divider"></div>`
+                        : nothing}
+                      <button
+                        type="button"
+                        class="fn-overflow-item ${fn.negative ? "negative" : ""}"
+                        title=${fn.name}
+                        aria-label=${fn.name}
+                        @click=${() => this.onFunction(fn.id)}
+                      >
+                        ${fn.icon ? phosphorIcon(fn.icon, 13) : nothing}
+                        <span>${fn.name}</span>
+                      </button>
+                    `
+                  )}
+                </div>
+              </div>
+            `
+          : nothing}
       </div>
     `;
   }

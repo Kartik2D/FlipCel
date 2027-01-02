@@ -147,6 +147,11 @@ export type PanelBridgeDeps = {
     end: number,
   ) => void;
   onKeyframeHoldToggle: (layerId: string, frame: number) => void;
+  onKeyframeHoldResize: (
+    layerId: string,
+    keyframeStart: number,
+    newHoldUntil: number,
+  ) => void;
   onKeyframeTweenSet: (layerId: string, frame: number, tween: KeyframeTween | null) => void;
   onTagAdd: (start: number, end: number) => void;
   onTagRename: (id: string, name: string) => void;
@@ -406,6 +411,12 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
   layersPanel.addEventListener("keyframe-hold-toggle", (e: Event) => {
     const { frame, layerId } = (e as CustomEvent<{ frame: number; layerId: string }>).detail;
     deps.onKeyframeHoldToggle(layerId, frame);
+  });
+  layersPanel.addEventListener("keyframe-hold-resize", (e: Event) => {
+    const { layerId, keyframeStart, newHoldUntil } = (
+      e as CustomEvent<{ layerId: string; keyframeStart: number; newHoldUntil: number }>
+    ).detail;
+    deps.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil);
   });
   layersPanel.addEventListener("keyframe-tween-set", (e: Event) => {
     const { layerId, frame, tween } = (

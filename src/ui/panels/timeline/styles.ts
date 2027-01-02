@@ -24,6 +24,45 @@ export const timelinePanelStyles = css`
     flex: 0 0 auto;
   }
 
+  .layer-add-split {
+    display: inline-flex;
+    align-items: stretch;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    height: var(--layers-control-size);
+  }
+
+  .layer-add-split .layer-add-main,
+  .layer-add-split .layer-add-caret {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    color: var(--flipcel-text-muted, #888);
+    cursor: pointer;
+    height: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .layer-add-split .layer-add-main {
+    width: var(--layers-control-size);
+  }
+
+  .layer-add-split .layer-add-caret {
+    width: 12px;
+    border-left: 1px solid color-mix(in srgb, var(--block-border, #555) 28%, transparent);
+  }
+
+  .layer-add-split .layer-add-main:hover,
+  .layer-add-split .layer-add-caret:hover {
+    background: color-mix(in srgb, var(--flipcel-text-primary, #fff) 10%, transparent);
+    color: var(--flipcel-text-primary, #f0f0f0);
+  }
+
   .timeline-keyframe-actions {
     display: flex;
     flex-direction: row;
@@ -36,10 +75,15 @@ export const timelinePanelStyles = css`
   }
 
   .timeline-actions .tl-btn {
-    min-width: 19px;
-    padding: 0 3.5px;
+    min-width: var(--layers-control-size);
+    width: var(--layers-control-size);
+    padding: 0;
     font-size: 10px;
     letter-spacing: -0.02em;
+  }
+
+  .timeline-actions .tl-btn svg {
+    display: block;
   }
 
   /* ---- Timeline (Flash-style frames grid merged into the layer rows) ---- */
@@ -463,6 +507,228 @@ export const timelinePanelStyles = css`
     font-weight: 700;
     letter-spacing: -0.04em;
     opacity: 0.55;
+  }
+
+  /* Compact icon-only button inside floating frame actions bar */
+  .frame-action-btn.icon-only {
+    min-width: 28px;
+    padding: 5px 6px;
+  }
+
+  .frame-action-btn svg {
+    display: block;
+  }
+
+  /* Shared vertical dropdown menu (Layer menu, Add Layer, Timeline options, Frame overflow) */
+  .tl-popover-menu {
+    position: fixed;
+    z-index: 2200;
+    pointer-events: auto;
+    font-family: var(--flipcel-font, system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 500;
+    min-width: 152px;
+    max-width: 220px;
+    animation: frame-actions-pop-in 150ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
+  }
+
+  .tl-popover-menu .frame-actions-face {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 1px;
+    padding: 4px;
+  }
+
+  .tl-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 26px;
+    padding: 4px 8px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--flipcel-text-primary, #1a1a1a);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: background 80ms ease;
+  }
+
+  .tl-menu-item-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .tl-menu-item-left svg {
+    display: block;
+    flex: 0 0 auto;
+    opacity: 0.8;
+  }
+
+  .tl-menu-item:hover:not(:disabled) {
+    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.25));
+  }
+
+  .tl-menu-item:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .tl-menu-item.negative {
+    color: var(--flipcel-negative, #af5b5b);
+  }
+
+  .tl-menu-item.negative:hover:not(:disabled) {
+    background: var(--flipcel-panel-active-negative, rgba(255, 122, 122, 0.48));
+  }
+
+  .tl-menu-check {
+    display: inline-flex;
+    align-items: center;
+    color: var(--flipcel-accent, #4a6fb5);
+  }
+
+  .tl-menu-divider {
+    height: 1px;
+    margin: 3px 6px;
+    background: color-mix(in srgb, var(--flipcel-text-primary, #888) 14%, transparent);
+  }
+
+  /* Overflow popover anchored directly above/below the frame-actions bar */
+  .frame-actions-overflow {
+    margin-bottom: 4px;
+    min-width: 164px;
+  }
+
+  .frame-actions-overflow .frame-actions-face {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    gap: 1px;
+    padding: 4px;
+  }
+
+  /* Selection-attached grab ear (fixed ergonomic size, decoupled from cell width) */
+  .frame-selection-grab-ear {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    right: -11px;
+    width: 14px;
+    padding: 0;
+    border: none;
+    border-radius: 0 5px 5px 0;
+    background: var(--flipcel-accent, #5a74d8);
+    color: var(--flipcel-accent-contrast, #ffffff);
+    cursor: ew-resize;
+    pointer-events: auto;
+    touch-action: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+    z-index: 7;
+    transition: transform 90ms ease, filter 90ms ease;
+  }
+
+  .frame-selection-grab-ear::before {
+    content: "";
+    width: 2px;
+    height: 10px;
+    border-radius: 1px;
+    background: currentColor;
+    opacity: 0.9;
+  }
+
+  .frame-selection-grab-ear:hover,
+  .frame-selection-grab-ear.active {
+    filter: brightness(1.12);
+    transform: scaleX(1.1);
+  }
+
+  @media (pointer: coarse) {
+    .frame-selection-grab-ear {
+      width: 22px;
+      right: -18px;
+      top: -4px;
+      bottom: -4px;
+    }
+  }
+
+  .span-pill.resizing-hold,
+  .span-dot.resizing-hold {
+    filter: brightness(1.22);
+    box-shadow: 0 0 0 1px var(--flipcel-accent, #5a74d8);
+  }
+
+  /* Compact Hold stepper (− [Nf] +) inside Frame Actions popover */
+  .hold-stepper {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--flipcel-text-primary, #1a1a1a) 7%, transparent);
+    overflow: hidden;
+    height: 28px;
+  }
+
+  .hold-stepper-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--flipcel-text-primary, #1a1a1a);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 80ms ease;
+  }
+
+  .hold-stepper-btn:hover:not(:disabled) {
+    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.25));
+  }
+
+  .hold-stepper-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .hold-stepper-val {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 3px;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--flipcel-text-primary, #1a1a1a);
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+  }
+
+  /* Zoom-adaptive overview density: drop inner cell grid clutter when zoomed way out */
+  .frames-content.compact-frames .frame-cell {
+    box-shadow: none;
+    border-color: transparent;
   }
 
   /* Edit Multiple Frames: keep the range tint unmistakably accented while on. */

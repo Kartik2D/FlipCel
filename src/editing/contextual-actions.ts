@@ -28,6 +28,10 @@ export interface ContextualActionMenuItem {
   dragAxis?: "2d" | "1d";
   dragHintTitle?: string;
   active?: boolean;
+  icon?: string;
+  iconOnly?: boolean;
+  overflow?: boolean;
+  dividerBefore?: boolean;
 }
 
 interface ContextualActionDef extends Omit<ContextualActionMenuItem, "active"> {
@@ -52,14 +56,6 @@ export interface ContextualActionServices {
 
 const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
   {
-    id: "copy",
-    name: "Copy",
-    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
-    run: (_context, services) => {
-      setSelectionClipboardFromSelection(services.renderer);
-    },
-  },
-  {
     id: "duplicate",
     name: "Duplicate",
     draggable: true,
@@ -72,8 +68,53 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
     },
   },
   {
+    id: "flip-horizontal",
+    name: "Flip Horizontal",
+    icon: "flip-horizontal",
+    iconOnly: true,
+    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
+    run: (_context, services) => {
+      services.selectionController.flipSelection("horizontal");
+    },
+  },
+  {
+    id: "flip-vertical",
+    name: "Flip Vertical",
+    icon: "flip-vertical",
+    iconOnly: true,
+    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
+    run: (_context, services) => {
+      services.selectionController.flipSelection("vertical");
+    },
+  },
+  {
+    id: "delete",
+    name: "Delete",
+    icon: "trash",
+    iconOnly: true,
+    negative: true,
+    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
+    run: (_context, services) => {
+      services.directSelectController.clearSelection();
+      services.selectionController.deleteSelection();
+      services.closePanel();
+    },
+  },
+  {
+    id: "copy",
+    name: "Copy",
+    icon: "copy",
+    overflow: true,
+    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
+    run: (_context, services) => {
+      setSelectionClipboardFromSelection(services.renderer);
+    },
+  },
+  {
     id: "extract-layer",
     name: "Extract Layer",
+    overflow: true,
+    dividerBefore: true,
     isAvailable: (context) =>
       context.tool === "select"
       && context.selection.count > 0
@@ -85,6 +126,8 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
   {
     id: "to-symbol",
     name: "To Symbol",
+    icon: "symbol",
+    overflow: true,
     isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
     run: (_context, services) => {
       services.convertSelectionToSymbol();
@@ -93,39 +136,13 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
   {
     id: "symbol-settings",
     name: "Symbol…",
+    overflow: true,
     isAvailable: (context) =>
       context.tool === "select"
       && context.selection.count === 1
       && context.selection.instances.length === 1,
     run: (_context, services) => {
       services.openSymbolInstancePopup();
-    },
-  },
-  {
-    id: "flip-horizontal",
-    name: "Flip Horizontal",
-    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
-    run: (_context, services) => {
-      services.selectionController.flipSelection("horizontal");
-    },
-  },
-  {
-    id: "flip-vertical",
-    name: "Flip Vertical",
-    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
-    run: (_context, services) => {
-      services.selectionController.flipSelection("vertical");
-    },
-  },
-  {
-    id: "delete",
-    name: "Delete",
-    negative: true,
-    isAvailable: (context) => context.tool === "select" && context.selection.count > 0,
-    run: (_context, services) => {
-      services.directSelectController.clearSelection();
-      services.selectionController.deleteSelection();
-      services.closePanel();
     },
   },
   {
@@ -227,13 +244,17 @@ const CONTEXTUAL_ACTION_REGISTRY: ContextualActionDef[] = [
 export function getAvailableContextualActions(context: ContextualActionContext): ContextualActionMenuItem[] {
   return CONTEXTUAL_ACTION_REGISTRY
     .filter((fn) => fn.isAvailable(context))
-    .map(({ id, name, negative, draggable, dragAxis, dragHintTitle, isActive }) => ({
+    .map(({ id, name, negative, draggable, dragAxis, dragHintTitle, isActive, icon, iconOnly, overflow, dividerBefore }) => ({
       id,
       name,
       negative,
       draggable,
       dragAxis,
       dragHintTitle,
+      icon,
+      iconOnly,
+      overflow,
+      dividerBefore,
       active: isActive ? isActive(context) : false,
     }));
 }

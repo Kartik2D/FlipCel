@@ -31,7 +31,6 @@ import {
   clampFrameToDuration,
   collectReverseMarkers,
   keyframeSpanEnd,
-  keyframeSpanLength,
   layerActionDetail,
   normalizeLayersFrameSelection,
   shiftedFrameRange,
@@ -80,6 +79,27 @@ export class FlipCelLayersPanel extends FloatingPanel {
   /** Tween editor for the covering keyframe of a symbol layer. */
   @state() private tweenEditor: { layerId: string; frame: number; trigger?: HTMLElement | null } | null = null;
   @state() private tweenAnchor: { x: number; y: number } | null = null;
+  /** Compact fixed menus for Add Layer (+ ▾), Timeline options (⋯), and Layer row (⋯ / right-click). */
+  @state() private addLayerMenuAnchor: { x: number; y: number } | null = null;
+  @state() private timelineMenuAnchor: { x: number; y: number } | null = null;
+  @state() private layerMenu: {
+    layerId: string;
+    x: number;
+    y: number;
+    trigger?: HTMLElement | null;
+  } | null = null;
+  /** Whether the Frame Actions overflow submenu (⋯) is expanded. */
+  @state() private frameActionsOverflowOpen = false;
+  /** Live ripple-push hold resize state (preview until pointerup). */
+  @state() private holdResize: {
+    layerId: string;
+    keyframeStart: number;
+    origEnd: number;
+    previewEnd: number;
+    pointerId: number;
+  } | null = null;
+  private addLayerLongPressTimer: ReturnType<typeof setTimeout> | null = null;
+  private suppressAddLayerClick = false;
   /** Live edge-drag resize for a frame tag (preview until pointerup). */
   @state() private tagResize: {
     id: string;
@@ -127,10 +147,16 @@ export class FlipCelLayersPanel extends FloatingPanel {
   /** Full-width footer: frame view scale slider (left) + custom pan scrollbar aligned to scrubber bar (right). */
   protected override renderPanelFooterContent() {
     return html`
-      <div class="frame-scale-control" data-interactive title="Frame view scale">
-        <span class="frame-scale-icon" aria-hidden="true">
+      <div class="frame-scale-control" data-interactive title="Frame view scale (Ctrl/Cmd+Wheel to zoom)">
+        <button
+          type="button"
+          class="frame-scale-fit-btn"
+          title="Toggle Fit All Frames / Edit Zoom"
+          aria-label="Toggle Fit All Frames or Edit Zoom"
+          @click=${() => this.toggleFrameScaleFit()}
+        >
           ${phosphorIcon("arrows-left-right", 12)}
-        </span>
+        </button>
         <flipcel-slider
           compact
           class="frame-scale-slider"
@@ -140,6 +166,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
           .step=${0.5}
           .value=${this.frameCellW}
           @input=${this.onFrameScaleInput}
+          @dblclick=${() => this.toggleFrameScaleFit()}
         ></flipcel-slider>
       </div>
       <div
@@ -167,7 +194,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
       --layers-row-size: 23px;
       /* Compact chrome: add/delete, keyframe tools, playback buttons. */
       --layers-control-size: 19px;
-      --layers-side-width: 254px;
+      --layers-side-width: 210px;
     }
 
     @media (max-width: 640px) {
@@ -221,12 +248,25 @@ export class FlipCelLayersPanel extends FloatingPanel {
       color: var(--flipcel-text-muted, #9a9a9a);
     }
 
-    .frame-scale-icon {
+    .frame-scale-fit-btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       flex: 0 0 auto;
+      width: 18px;
+      height: 16px;
+      padding: 0;
+      border: none;
+      border-radius: 3px;
+      background: transparent;
+      color: inherit;
       opacity: 0.78;
+      cursor: pointer;
+    }
+
+    .frame-scale-fit-btn:hover {
+      opacity: 1;
+      background: color-mix(in srgb, var(--flipcel-text-primary, #fff) 12%, transparent);
     }
 
     .frame-scale-slider {
@@ -469,7 +509,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .lock-btn,
     .merge-down-btn,
     .fx-btn,
-    .relink-btn {
+    .relink-btn,
+    .layer-menu-btn {
       width: 100%;
       height: 100%;
       color: inherit;
@@ -502,6 +543,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .visibility-btn svg,
     .lock-btn svg,
     .relink-btn svg,
+    .layer-menu-btn svg,
     .layer-action-button svg {
       display: block;
     }
@@ -510,6 +552,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     .layer-item .lock-btn:hover:not(:disabled),
     .layer-item .merge-down-btn:hover:not(:disabled),
     .layer-item .relink-btn:hover:not(:disabled),
+    .layer-item .layer-menu-btn:hover:not(:disabled),
     .layer-item .fx-btn:hover:not(:disabled) {
       filter: brightness(1.18);
     }
@@ -544,8 +587,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
    * - hold: waiting for long-press (mouse + touch). Hold → one-frame select
    *   with overshoot. Before that: mouse drag → range select; touch drag → pan.
    * - select: dragging to expand the range.
-   * - tap: resolved on pointer-up as a quick click (navigate / toggle).
-   * Moving frames is done from the Move quick action.
+   * - move-pending: pointer went down inside an existing selection; dragging
+   *   directly moves (or Alt-duplicates) the selected frames, while a quick
+   *   release toggles the frame actions popover.
+   * - move: actively dragging selected frames to a new position.
+   * - tap: resolved on pointer-up as a quick click (silent navigate).
    */
   private cellDrag: {
     layerId: string;
@@ -555,13 +601,17 @@ export class FlipCelLayersPanel extends FloatingPanel {
     startY: number;
     lastX: number;
     lastY: number;
-    mode: "tap" | "select" | "hold" | "pan";
+    mode: "tap" | "select" | "hold" | "pan" | "move-pending" | "move";
     pointerId: number;
     pointerType: string;
     /** Locked rows: playhead navigate only — no range select. */
     lockedNav?: boolean;
     /** Add-to-selection modifier was held at pointer-down. */
     additive?: boolean;
+    /** Alt/Option held at pointer-down inside a selection → drag-duplicate. */
+    altDuplicate?: boolean;
+    /** Whether an active direct drag is moving or duplicating. */
+    directMoveKind?: "move" | "duplicate";
   } | null = null;
   /** Prior range kept while additive drag-select expands. */
   private selectionExpandBase: LayersFrameSelection | null = null;
@@ -608,16 +658,18 @@ export class FlipCelLayersPanel extends FloatingPanel {
     );
   }
 
-  /** Called by the app after a non-drag duplicate. */
+  /** Called by the app after a non-drag duplicate or keyboard nudge. */
   setFrameSelection(
     sel: { layerId?: string; layerIds?: string[]; start: number; end: number } | null,
+    options?: { openActions?: boolean },
   ) {
     this.frameSelection = normalizeLayersFrameSelection(sel);
     this.pruneLockedFromFrameSelection();
     this.duplicatePlacement = null;
     this.movePlacement = null;
     this.moveDelta = 0;
-    this.frameActionsOpen = this.frameSelection !== null;
+    const shouldOpen = options?.openActions ?? true;
+    this.frameActionsOpen = shouldOpen && this.frameSelection !== null;
     if (this.frameActionsOpen) this.dismissTagActions();
   }
 
@@ -941,10 +993,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.beginFrameActionDrag("duplicate", e);
   }
 
-  private onFrameActionMoveDown(e: PointerEvent) {
-    this.beginFrameActionDrag("move", e);
-  }
-
   private beginFrameActionDrag(kind: "duplicate" | "move", e: PointerEvent) {
     const sel = this.frameSelection;
     if (!sel || e.button !== 0) return;
@@ -1116,14 +1164,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
     });
   }
 
-  private finalizeMovePlacement() {
+  private finalizeMovePlacement(openActionsAfter = false) {
     const placement = this.movePlacement;
     if (!placement) return;
     const delta = this.moveDelta;
     this.movePlacement = null;
     this.moveDelta = 0;
     if (delta === 0) {
-      if (this.frameSelection) this.frameActionsOpen = true;
+      if (openActionsAfter && this.frameSelection) this.frameActionsOpen = true;
       return;
     }
     const anchorLayerId =
@@ -1145,7 +1193,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
       layerIds: placement.layerIds,
       anchorLayerId,
     };
-    this.frameActionsOpen = true;
+    this.frameActionsOpen = openActionsAfter;
     this.syncEmfToSelection();
   }
 
@@ -1171,10 +1219,124 @@ export class FlipCelLayersPanel extends FloatingPanel {
     return kf.tween.active ? "span-pill--tween" : "span-pill--tween-broken";
   }
 
+  private coveringSpanAt(
+    layerId: string,
+    frame: number,
+  ): { kf: TimelineSpanKeyframe; spanEnd: number } | null {
+    const track = this.timeline.value.tracks.find((t) => t.id === layerId);
+    if (!track) return null;
+    const duration = this.timeline.value.duration;
+    for (const kf of track.keyframes) {
+      if (kf.blank) continue;
+      const spanEnd = keyframeSpanEnd(kf, duration);
+      if (kf.frame <= frame && spanEnd >= frame) {
+        return { kf, spanEnd };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Returns the single non-blank keyframe span represented by `sel`, if `sel`
+   * targets a single unlocked layer and covers one keyframe span.
+   */
+  private singleResizableKeyframeForSelection(
+    sel: LayersFrameSelection | null,
+  ): { layerId: string; kf: TimelineSpanKeyframe; spanEnd: number } | null {
+    if (!sel || sel.layerIds.length !== 1) return null;
+    const layerId = sel.layerIds[0]!;
+    if (this.isLayerLocked(layerId)) return null;
+    const span = this.coveringSpanAt(layerId, sel.end);
+    if (!span) return null;
+    // Ensure the selection belongs to this single span (not spanning multiple keys).
+    if (sel.start < span.kf.frame) return null;
+    return { layerId, kf: span.kf, spanEnd: span.spanEnd };
+  }
+
+  private stepKeyframeHold(
+    layerId: string,
+    kf: TimelineSpanKeyframe,
+    spanEnd: number,
+    delta: number,
+  ) {
+    const nextEnd = Math.max(kf.frame, Math.min(9998, spanEnd + delta));
+    if (nextEnd === spanEnd) return;
+    this.emit("keyframe-hold-resize", {
+      layerId,
+      keyframeStart: kf.frame,
+      newHoldUntil: nextEnd,
+    });
+    if (
+      this.frameSelection &&
+      this.frameSelection.layerIds.length === 1 &&
+      this.frameSelection.layerIds[0] === layerId &&
+      this.frameSelection.start >= kf.frame &&
+      this.frameSelection.end === spanEnd
+    ) {
+      this.frameSelection = {
+        ...this.frameSelection,
+        end: nextEnd,
+      };
+    }
+  }
+
+  private onHoldStepperScrubDown(
+    layerId: string,
+    kf: TimelineSpanKeyframe,
+    spanEnd: number,
+    e: PointerEvent,
+  ) {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (this.isLayerLocked(layerId) || this.holdResize) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const pointerId = e.pointerId;
+    this.holdResize = {
+      layerId,
+      keyframeStart: kf.frame,
+      origEnd: spanEnd,
+      previewEnd: spanEnd,
+      pointerId,
+    };
+    const pxPerFrame = 14;
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId || !this.holdResize) return;
+      ev.preventDefault();
+      const delta = Math.round((ev.clientX - startX) / pxPerFrame);
+      const nextEnd = Math.max(kf.frame, Math.min(9998, spanEnd + delta));
+      if (nextEnd !== this.holdResize.previewEnd) {
+        this.holdResize = { ...this.holdResize, previewEnd: nextEnd };
+      }
+    };
+    const finish = (ev: PointerEvent, commit: boolean) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      const drag = this.holdResize;
+      this.holdResize = null;
+      if (commit && drag && drag.previewEnd !== drag.origEnd) {
+        this.stepKeyframeHold(layerId, kf, drag.origEnd, drag.previewEnd - drag.origEnd);
+      }
+    };
+    const onUp = (ev: PointerEvent) => finish(ev, true);
+    const onCancel = (ev: PointerEvent) => finish(ev, false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }
+
   private renderFrameActionsPopover(sel: { start: number; end: number; anchorLayerId?: string }) {
     if (!this.frameActionsAnchor) return nothing;
     const len = sel.end - sel.start + 1;
     const { x, y } = this.frameActionsAnchor;
+    const anchorLayerId = sel.anchorLayerId ?? this.frameSelection?.anchorLayerId;
+    const isSymbol = anchorLayerId ? this.layerKindOf(anchorLayerId) === "symbol" : false;
+    const isSingleCell =
+      len === 1 && (this.frameSelection?.layerIds.length ?? 1) === 1;
+    const resizable = this.singleResizableKeyframeForSelection(this.frameSelection);
+    const holdLen = resizable ? resizable.spanEnd - resizable.kf.frame + 1 : 0;
     return html`
       <div
         class="frame-actions-fixed"
@@ -1182,12 +1344,143 @@ export class FlipCelLayersPanel extends FloatingPanel {
         data-interactive
         @pointerdown=${(e: Event) => e.stopPropagation()}
       >
+        ${this.frameActionsOverflowOpen
+          ? html`
+              <div class="frame-actions-shell frame-actions-overflow">
+                <div class="frame-actions-face">
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    ?disabled=${len < 2 || this.reverseAnimation !== null}
+                    @click=${() => {
+                      this.frameActionsOverflowOpen = false;
+                      this.onFrameActionReverseClick();
+                    }}
+                  >
+                    <span class="tl-menu-item-left">Reverse Frames</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    @click=${() => {
+                      this.frameActionsOverflowOpen = false;
+                      this.dismissFrameActionsPopup();
+                      this.onCreateTagClick();
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("tag", 13)}
+                      <span>Create Frame Tag</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    @click=${() => {
+                      this.frameActionsOverflowOpen = false;
+                      this.dismissFrameActionsPopup();
+                      this.onEmfToggle();
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("edit-multiple-frames", 13)}
+                      <span>Edit Multiple Frames</span>
+                    </span>
+                    ${this.timeline.value.editMultipleFrames
+                      ? html`<span class="tl-menu-check">${phosphorIcon("check", 12)}</span>`
+                      : nothing}
+                  </button>
+                  <div class="tl-menu-divider"></div>
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    data-help="timeline.to-symbol"
+                    @click=${() => {
+                      this.frameActionsOverflowOpen = false;
+                      this.dismissFrameActionsPopup();
+                      this.onFrameActionToSymbolClick();
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("symbol", 13)}
+                      <span>Convert to Symbol</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+            `
+          : nothing}
         <div class="frame-actions-shell">
           <div class="frame-actions-face">
+            ${resizable
+              ? html`
+                  <div class="hold-stepper" title="Adjust hold length (ripple-pushes later keys; drag number to scrub)">
+                    <button
+                      type="button"
+                      class="hold-stepper-btn"
+                      aria-label="Shorten hold by 1 frame"
+                      ?disabled=${holdLen <= 1}
+                      @click=${() =>
+                        this.stepKeyframeHold(resizable.layerId, resizable.kf, resizable.spanEnd, -1)}
+                    >−</button>
+                    <span
+                      class="hold-stepper-val"
+                      @pointerdown=${(e: PointerEvent) =>
+                        this.onHoldStepperScrubDown(resizable.layerId, resizable.kf, resizable.spanEnd, e)}
+                    >${holdLen}f</span>
+                    <button
+                      type="button"
+                      class="hold-stepper-btn"
+                      aria-label="Extend hold by 1 frame"
+                      @click=${() =>
+                        this.stepKeyframeHold(resizable.layerId, resizable.kf, resizable.spanEnd, 1)}
+                    >+</button>
+                  </div>
+                `
+              : nothing}
+            ${isSymbol && anchorLayerId
+              ? this.renderSymbolFrameActions(anchorLayerId, sel.start)
+              : isSingleCell
+                ? html`
+                    <button
+                      type="button"
+                      class="frame-action-btn icon-only"
+                      data-help="timeline.keyframe"
+                      title="Insert keyframe"
+                      aria-label="Insert keyframe"
+                      @click=${() => {
+                        this.dismissFrameActionsPopup();
+                        this.emit("keyframe-add", { blank: false });
+                      }}
+                    >${phosphorIcon("keyframe-add", 15)}</button>
+                    <button
+                      type="button"
+                      class="frame-action-btn icon-only"
+                      data-help="timeline.blank"
+                      title="Insert blank keyframe"
+                      aria-label="Insert blank keyframe"
+                      @click=${() => {
+                        this.dismissFrameActionsPopup();
+                        this.emit("keyframe-add", { blank: true });
+                      }}
+                    >${phosphorIcon("keyframe-blank", 15)}</button>
+                  `
+                : html`
+                    <button
+                      type="button"
+                      class="frame-action-btn"
+                      title="Fill holds toward the next drawing"
+                      aria-label="Auto morph"
+                      @click=${(e: Event) => {
+                        this.frameActionsOverflowOpen = false;
+                        this.onFrameActionAutoMorphClick(e.currentTarget as HTMLElement);
+                      }}
+                    >Morph</button>
+                  `}
             <button
               type="button"
               class="frame-action-btn draggable"
-              title="Duplicate (drag to place)"
+              title="Duplicate (click or drag to place)"
               aria-label="Duplicate"
               @pointerdown=${this.onFrameActionDuplicateDown}
               @click=${() => {
@@ -1201,53 +1494,21 @@ export class FlipCelLayersPanel extends FloatingPanel {
             ><span>Duplicate</span><span class="frame-action-drag-hint" aria-hidden="true">↔</span></button>
             <button
               type="button"
-              class="frame-action-btn draggable"
-              title="Move (drag to place)"
-              aria-label="Move"
-              @pointerdown=${this.onFrameActionMoveDown}
-              @click=${() => {
-                if (this.suppressFrameActionClick === "move") {
-                  this.suppressFrameActionClick = null;
-                  return;
-                }
-              }}
-            ><span>Move</span><span class="frame-action-drag-hint" aria-hidden="true">↔</span></button>
-            <button
-              type="button"
-              class="frame-action-btn"
-              title="Reverse frame order"
-              aria-label="Reverse"
-              ?disabled=${len < 2 || this.reverseAnimation !== null}
-              @click=${() => this.onFrameActionReverseClick()}
-            >Reverse</button>
-            ${this.frameSelection && this.layerKindOf(this.frameSelection.anchorLayerId) === "symbol"
-              ? this.renderSymbolFrameActions(
-                  this.frameSelection.anchorLayerId,
-                  this.frameSelection.start,
-                )
-              : html`<button
-                  type="button"
-                  class="frame-action-btn"
-                  title="Fill holds toward the next drawing"
-                  aria-label="Auto morph"
-                  @click=${(e: Event) =>
-                    this.onFrameActionAutoMorphClick(e.currentTarget as HTMLElement)}
-                >Morph</button>`}
-            <button
-              type="button"
-              class="frame-action-btn"
-              data-help="timeline.to-symbol"
-              title="Convert this range into a looping symbol"
-              aria-label="To Symbol"
-              @click=${() => this.onFrameActionToSymbolClick()}
-            >To Symbol</button>
-            <button
-              type="button"
-              class="frame-action-btn negative"
+              class="frame-action-btn icon-only negative"
               title="Delete keyframes"
               aria-label="Delete"
               @click=${() => this.onFrameActionDeleteClick()}
-            >Delete</button>
+            >${phosphorIcon("trash", 14)}</button>
+            <button
+              type="button"
+              class="frame-action-btn icon-only ${this.frameActionsOverflowOpen ? "active" : ""}"
+              title="More frame actions"
+              aria-label="More frame actions"
+              aria-expanded=${this.frameActionsOverflowOpen ? "true" : "false"}
+              @click=${() => {
+                this.frameActionsOverflowOpen = !this.frameActionsOverflowOpen;
+              }}
+            >${phosphorIcon("dots-three", 15)}</button>
           </div>
         </div>
       </div>
@@ -1527,6 +1788,21 @@ export class FlipCelLayersPanel extends FloatingPanel {
       dy *= layerScroll.clientHeight;
     }
 
+    // Ctrl/Cmd + Wheel (and trackpad pinch): cursor-anchored timeline zoom.
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prevW = this.frameCellW;
+      const vpRect = framesVp.getBoundingClientRect();
+      const pointerOffsetX = Math.max(0, Math.min(vpRect.width, e.clientX - vpRect.left));
+      const anchorFrame = (framesVp.scrollLeft + pointerOffsetX) / Math.max(1, prevW);
+      const factor = Math.exp(-dy * 0.004);
+      this.setFrameCellWidth(prevW * factor);
+      framesVp.scrollLeft = Math.max(0, anchorFrame * this.frameCellW - pointerOffsetX);
+      this.syncTimelineStrip();
+      return;
+    }
+
     // Mouse wheels often report shift+vertical as horizontal intent.
     if (e.shiftKey && Math.abs(dy) >= Math.abs(dx)) {
       dx = dy;
@@ -1771,6 +2047,27 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.syncTimelineStrip();
   };
 
+  private toggleFrameScaleFit() {
+    const vp = this.framesViewportEl();
+    const duration = Math.max(1, this.timeline.value.duration);
+    if (!vp) return;
+    const fitW = Math.max(
+      MIN_FRAME_CELL_W,
+      Math.min(MAX_FRAME_CELL_W, Math.floor((vp.clientWidth / duration) * 2) / 2),
+    );
+    const editZoomW = 24;
+    const nearFit = Math.abs(this.frameCellW - fitW) < 1.5;
+    const nextW = nearFit ? editZoomW : fitW;
+    this.setFrameCellWidth(nextW);
+    if (nextW === fitW) {
+      vp.scrollLeft = 0;
+    } else {
+      const playheadX = (this.timeline.value.currentFrame + 0.5) * this.frameCellW;
+      vp.scrollLeft = Math.max(0, playheadX - vp.clientWidth / 2);
+    }
+    this.syncTimelineStrip();
+  }
+
   private onViewRangeThumbDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const vp = this.framesViewportEl();
@@ -1870,6 +2167,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     if (this.tagActionsId) this.dismissTagActions();
     if (this.gotoEditor) this.dismissGotoEditor();
     if (this.tweenEditor) this.dismissTweenEditor();
+    this.dismissDropdownMenus();
   };
 
   private onLayerScroll = () => {
@@ -1881,16 +2179,46 @@ export class FlipCelLayersPanel extends FloatingPanel {
     if (this.tagActionsId) this.dismissTagActions();
     if (this.gotoEditor) this.dismissGotoEditor();
     if (this.tweenEditor) this.dismissTweenEditor();
+    this.dismissDropdownMenus();
   };
 
+  private dismissDropdownMenus() {
+    if (this.addLayerMenuAnchor) this.addLayerMenuAnchor = null;
+    if (this.timelineMenuAnchor) this.timelineMenuAnchor = null;
+    if (this.layerMenu) this.layerMenu = null;
+  }
+
   private dismissFrameActionsPopup() {
-    if (!this.frameActionsOpen && this.frameActionsAnchor === null) return;
+    if (
+      !this.frameActionsOpen &&
+      this.frameActionsAnchor === null &&
+      !this.frameActionsOverflowOpen
+    ) {
+      return;
+    }
     this.frameActionsOpen = false;
+    this.frameActionsOverflowOpen = false;
     this.frameActionsAnchor = null;
   }
 
   private onFrameActionsOutsidePointerDown = (e: PointerEvent) => {
     const path = e.composedPath();
+    if (this.addLayerMenuAnchor || this.timelineMenuAnchor || this.layerMenu) {
+      let inPopover = false;
+      for (const node of path) {
+        if (!(node instanceof HTMLElement)) continue;
+        if (
+          node.classList.contains("tl-popover-menu") ||
+          node.hasAttribute("data-add-layer-menu") ||
+          node.hasAttribute("data-timeline-menu") ||
+          node.hasAttribute("data-layer-menu")
+        ) {
+          inPopover = true;
+          break;
+        }
+      }
+      if (!inPopover) this.dismissDropdownMenus();
+    }
     if (this.tagActionsId && !this.tagResize) {
       let inTagUi = false;
       for (const node of path) {
@@ -2089,6 +2417,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.stopPropagation();
     this.clearWrapTouchPan();
+    this.dismissDropdownMenus();
     const displayIds = this.displayLayerIds();
     const anchorLayerIndex = displayIds.indexOf(layerId);
 
@@ -2114,12 +2443,42 @@ export class FlipCelLayersPanel extends FloatingPanel {
       return;
     }
 
+    const sel = this.frameSelection;
+    const inExistingSelection =
+      !additive &&
+      sel !== null &&
+      sel.layerIds.includes(layerId) &&
+      frame >= sel.start &&
+      frame <= sel.end;
+
+    this.clearCellLongPress();
+
+    // Pointer down inside an existing selection: dragging moves the selection
+    // directly (Alt-drag duplicates); a quick tap toggles the actions popover.
+    if (inExistingSelection) {
+      this.cellDrag = {
+        layerId,
+        anchorLayerIndex: anchorLayerIndex >= 0 ? anchorLayerIndex : 0,
+        anchor: frame,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        mode: "move-pending",
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        additive: false,
+        altDuplicate: e.altKey,
+      };
+      this.bindCellDragListeners();
+      return;
+    }
+
     // Unified pointer state machine (window-bound so touch release/drag never
     // gets lost when leaving a 20px cell):
-    // - tap selects the frame on release
+    // - tap selects the frame silently on release (no auto-popup)
     // - mouse/pen drag expands a range
     // - touch drag before long-press pans the timeline; touch long-press arms drag-select
-    this.clearCellLongPress();
     this.cellDrag = {
       layerId,
       anchorLayerIndex: anchorLayerIndex >= 0 ? anchorLayerIndex : 0,
@@ -2144,9 +2503,102 @@ export class FlipCelLayersPanel extends FloatingPanel {
     }
   }
 
+  private onCellContextMenu(layerId: string, frame: number, e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (this.isLayerLocked(layerId)) return;
+    this.dismissDropdownMenus();
+    const sel = this.frameSelection;
+    const inSelection =
+      sel !== null &&
+      sel.layerIds.includes(layerId) &&
+      frame >= sel.start &&
+      frame <= sel.end;
+    if (!inSelection) {
+      this.frameSelection = {
+        start: frame,
+        end: frame,
+        layerIds: [layerId],
+        anchorLayerId: layerId,
+      };
+      this.emit("frame-select", {
+        frame,
+        layerId,
+        navigateOnly: true,
+      });
+      this.syncEmfToSelection();
+    }
+    this.frameActionsOpen = true;
+    this.frameActionsOverflowOpen = false;
+    this.requestUpdate();
+  }
+
   private onCellMove = (e: PointerEvent) => {
     const drag = this.cellDrag;
     if (!drag || e.pointerId !== drag.pointerId) return;
+
+    if (drag.mode === "move-pending") {
+      const dx = Math.abs(e.clientX - drag.startX);
+      const dy = Math.abs(e.clientY - drag.startY);
+      const threshold = Math.max(5, this.frameCellWidth() * 0.4);
+      if (dx < threshold && dy < threshold) return;
+      const sel = this.frameSelection;
+      if (!sel) {
+        drag.mode = "tap";
+        return;
+      }
+      e.preventDefault();
+      this.frameActionsOpen = false;
+      this.frameActionsOverflowOpen = false;
+      drag.mode = "move";
+      const useDuplicate = drag.altDuplicate || e.altKey;
+      if (useDuplicate) {
+        drag.directMoveKind = "duplicate";
+        this.emit("frames-duplicate-drag-start", {
+          layerIds: sel.layerIds,
+          start: sel.start,
+          end: sel.end,
+        });
+        this.beginDuplicateDragPreview(
+          sel.layerIds,
+          sel.start,
+          sel.end,
+          drag.anchor,
+          drag.pointerId,
+        );
+      } else {
+        drag.directMoveKind = "move";
+        this.emit("frames-move-drag-start", {
+          layerIds: sel.layerIds,
+          start: sel.start,
+          end: sel.end,
+        });
+        this.beginMoveDragPreview(
+          sel.layerIds,
+          sel.start,
+          sel.end,
+          drag.anchor,
+          drag.pointerId,
+        );
+      }
+      this.updateActionPlacementFromPointer(
+        e,
+        drag.directMoveKind === "duplicate"
+          ? this.duplicatePlacement
+          : this.movePlacement,
+      );
+      return;
+    }
+
+    if (drag.mode === "move") {
+      this.updateActionPlacementFromPointer(
+        e,
+        drag.directMoveKind === "duplicate"
+          ? this.duplicatePlacement
+          : this.movePlacement,
+      );
+      return;
+    }
 
     if (drag.mode === "pan") {
       const dx = drag.lastX - e.clientX;
@@ -2286,6 +2738,16 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.clearCellDragListeners();
     this.cellDrag = null;
 
+    if (drag.mode === "move") {
+      if (drag.directMoveKind === "duplicate") {
+        this.finalizeDuplicatePlacement();
+      } else {
+        this.finalizeMovePlacement(false);
+      }
+      this.requestUpdate();
+      return;
+    }
+
     if (drag.mode === "pan") {
       this.requestUpdate();
       return;
@@ -2301,43 +2763,36 @@ export class FlipCelLayersPanel extends FloatingPanel {
       return;
     }
 
-    // Released before long-press: treat as a quick tap (navigate / toggle).
+    // Released before dragging inside an existing selection: toggle actions popover.
+    if (drag.mode === "move-pending") {
+      const now = performance.now();
+      if (
+        this.lastSelectionTapTime !== null &&
+        now - this.lastSelectionTapTime < 320 &&
+        this.frameActionsOpen
+      ) {
+        this.clearFrameSelection();
+      } else {
+        this.lastSelectionTapTime = now;
+        this.frameActionsOpen = !this.frameActionsOpen;
+        this.frameActionsOverflowOpen = false;
+      }
+      this.emit("frame-select", {
+        frame: drag.anchor,
+        layerId: drag.layerId,
+        navigateOnly: true,
+      });
+      this.requestUpdate();
+      return;
+    }
+
+    // Released before long-press: treat as a quick tap (silent navigate + select).
     if (drag.mode === "hold") {
       drag.mode = "tap";
     }
 
     if (drag.mode === "tap") {
-      const sel = this.frameSelection;
-      const inSelection =
-        sel !== null &&
-        sel.layerIds.includes(drag.layerId) &&
-        drag.anchor >= sel.start &&
-        drag.anchor <= sel.end;
-
-      if (inSelection) {
-        const now = performance.now();
-        if (
-          this.lastSelectionTapTime !== null &&
-          now - this.lastSelectionTapTime < 350
-        ) {
-          // Double-tap the highlight: dismiss the range selection.
-          this.clearFrameSelection();
-          this.emit("frame-select", {
-            frame: drag.anchor,
-            layerId: drag.layerId,
-            navigateOnly: true,
-          });
-        } else {
-          // Single tap: reopen the actions popup; keep playhead navigation quiet.
-          this.lastSelectionTapTime = now;
-          this.frameActionsOpen = true;
-          this.emit("frame-select", {
-            frame: drag.anchor,
-            layerId: drag.layerId,
-            navigateOnly: true,
-          });
-        }
-      } else if (drag.additive) {
+      if (drag.additive) {
         // Add-to-selection: extend the range (or start a one-frame selection).
         const base = this.frameSelection;
         this.frameSelection = base
@@ -2349,7 +2804,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
               anchorLayerId: drag.layerId,
             };
         this.selectionExpandBase = null;
-        this.frameActionsOpen = true;
+        this.frameActionsOpen = false;
+        this.frameActionsOverflowOpen = false;
         this.lastSelectionTapTime = null;
         this.emit("frame-select", {
           frame: drag.anchor,
@@ -2358,15 +2814,26 @@ export class FlipCelLayersPanel extends FloatingPanel {
         });
         this.syncEmfToSelection();
       } else {
-        // Clicking a frame selects it; EMF (a persistent mode) follows the new selection.
-        this.frameSelection = {
-          start: drag.anchor,
-          end: drag.anchor,
-          layerIds: [drag.layerId],
-          anchorLayerId: drag.layerId,
-        };
+        // Span-first selection: clicking a held drawing selects its whole span
+        // for easy dragging/retiming, while still placing the playhead on the
+        // exact clicked frame so +Keyframe / +Blank splits right where clicked.
+        const covering = this.coveringSpanAt(drag.layerId, drag.anchor);
+        this.frameSelection = covering
+          ? {
+              start: covering.kf.frame,
+              end: covering.spanEnd,
+              layerIds: [drag.layerId],
+              anchorLayerId: drag.layerId,
+            }
+          : {
+              start: drag.anchor,
+              end: drag.anchor,
+              layerIds: [drag.layerId],
+              anchorLayerId: drag.layerId,
+            };
         this.selectionExpandBase = null;
-        this.frameActionsOpen = true;
+        this.frameActionsOpen = false;
+        this.frameActionsOverflowOpen = false;
         this.lastSelectionTapTime = performance.now();
         this.emit("frame-select", {
           frame: drag.anchor,
@@ -2377,7 +2844,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
       }
     } else if (drag.mode === "select") {
       this.selectionExpandBase = null;
-      this.frameActionsOpen = this.frameSelection !== null;
+      this.frameActionsOpen = false;
+      this.frameActionsOverflowOpen = false;
       this.lastSelectionTapTime = null;
       // Multi-layer range: activate the layer under the pointer at release
       // (the last layer the selection reached). Single-layer keeps the anchor.
@@ -2399,7 +2867,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
       }
     }
 
-    // cellDrag is not @state — re-render so the actions popover can appear.
+    // cellDrag is not @state — re-render so selection highlight updates.
     this.requestUpdate();
   };
 
@@ -2409,9 +2877,90 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.clearCellLongPress();
     this.clearCellDragListeners();
     this.cellDrag = null;
+    this.duplicatePlacement = null;
+    this.movePlacement = null;
     this.moveDelta = 0;
     this.requestUpdate();
   };
+
+  // ---- Direct span right-edge drag (ripple-push hold resize) -----------
+
+  private onHoldResizeDown(
+    layerId: string,
+    keyframeStart: number,
+    origEnd: number,
+    e: PointerEvent,
+  ) {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (this.isLayerLocked(layerId) || this.holdResize) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this.dismissFrameActionsPopup();
+    this.dismissDropdownMenus();
+    this.holdResize = {
+      layerId,
+      keyframeStart,
+      origEnd,
+      previewEnd: origEnd,
+      pointerId: e.pointerId,
+    };
+    window.addEventListener("pointermove", this.onHoldResizeMove);
+    window.addEventListener("pointerup", this.onHoldResizeUp);
+    window.addEventListener("pointercancel", this.onHoldResizeCancel);
+  }
+
+  private onHoldResizeMove = (e: PointerEvent) => {
+    const drag = this.holdResize;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    const content = this.renderRoot.querySelector<HTMLElement>(".frames-content");
+    if (!content) return;
+    const rect = content.getBoundingClientRect();
+    const rawFrame = Math.floor((e.clientX - rect.left) / this.frameCellWidth());
+    const nextEnd = Math.max(drag.keyframeStart, Math.min(9998, rawFrame));
+    if (nextEnd !== drag.previewEnd) {
+      this.holdResize = { ...drag, previewEnd: nextEnd };
+    }
+    this.ensureFrameVisible(Math.min(nextEnd, this.timeline.value.duration - 1));
+  };
+
+  private onHoldResizeUp = (e: PointerEvent) => {
+    const drag = this.holdResize;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    this.clearHoldResizeListeners();
+    if (drag.previewEnd !== drag.origEnd) {
+      this.emit("keyframe-hold-resize", {
+        layerId: drag.layerId,
+        keyframeStart: drag.keyframeStart,
+        newHoldUntil: drag.previewEnd,
+      });
+      if (
+        this.frameSelection &&
+        this.frameSelection.layerIds.length === 1 &&
+        this.frameSelection.layerIds[0] === drag.layerId &&
+        this.frameSelection.start >= drag.keyframeStart &&
+        this.frameSelection.end === drag.origEnd
+      ) {
+        this.frameSelection = {
+          ...this.frameSelection,
+          end: drag.previewEnd,
+        };
+      }
+    }
+  };
+
+  private onHoldResizeCancel = (e: PointerEvent) => {
+    const drag = this.holdResize;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    this.clearHoldResizeListeners();
+  };
+
+  private clearHoldResizeListeners() {
+    window.removeEventListener("pointermove", this.onHoldResizeMove);
+    window.removeEventListener("pointerup", this.onHoldResizeUp);
+    window.removeEventListener("pointercancel", this.onHoldResizeCancel);
+    this.holdResize = null;
+  }
 
   private startLayerRename(layerId: string, currentName: string, e: Event) {
     e.stopPropagation();
@@ -2745,14 +3294,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     });
   }
 
-  private deleteCurrentLayer() {
-    const layerId = this.layers.value.activeLayerId;
-    // Don't allow deleting the last regular layer (Stage doesn't count).
-    const nonStage = this.layers.value.layers.filter((l) => l.kind !== "stage");
-    if (layerId === STAGE_LAYER_ID || nonStage.length <= 1) return;
-    this.emit("layer-delete", layerId);
-  }
-
   private addLayer() {
     const newId = generateLayerId();
     const nonStage = this.layers.value.layers.filter((l) => l.kind !== "stage");
@@ -2767,6 +3308,106 @@ export class FlipCelLayersPanel extends FloatingPanel {
     const name = file.name.replace(/\.[^.]+$/, "").trim() || "Audio";
     this.emit("layer-add", { id: generateLayerId(), name, kind: "audio", file });
     this.growAfterAddLayer();
+  }
+
+  private async addImageLayer() {
+    const file = await pickMediaFile("image/*");
+    if (!file) return;
+    const name = file.name.replace(/\.[^.]+$/, "").trim() || "Image";
+    this.emit("layer-add", { id: generateLayerId(), name, kind: "image", file });
+    this.growAfterAddLayer();
+  }
+
+  private clearAddLayerLongPress() {
+    if (this.addLayerLongPressTimer !== null) {
+      clearTimeout(this.addLayerLongPressTimer);
+      this.addLayerLongPressTimer = null;
+    }
+  }
+
+  private menuAnchorBelow(el: HTMLElement, popW = 168, popH = 140) {
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const x = Math.max(
+      margin,
+      Math.min(window.innerWidth - margin - popW, rect.left),
+    );
+    const fitsBelow = rect.bottom + 4 + popH <= window.innerHeight - margin;
+    const y = fitsBelow
+      ? rect.bottom + 4
+      : Math.max(margin, rect.top - 4 - popH);
+    return { x, y };
+  }
+
+  private openAddLayerMenu(trigger: HTMLElement) {
+    if (this.addLayerMenuAnchor) {
+      this.addLayerMenuAnchor = null;
+      return;
+    }
+    this.dismissFrameActionsPopup();
+    this.dismissTagActions();
+    this.dismissGotoEditor();
+    this.dismissTweenEditor();
+    this.timelineMenuAnchor = null;
+    this.layerMenu = null;
+    this.addLayerMenuAnchor = this.menuAnchorBelow(trigger, 168, 108);
+  }
+
+  private openTimelineMenu(trigger: HTMLElement) {
+    if (this.timelineMenuAnchor) {
+      this.timelineMenuAnchor = null;
+      return;
+    }
+    this.dismissFrameActionsPopup();
+    this.dismissTagActions();
+    this.dismissGotoEditor();
+    this.dismissTweenEditor();
+    this.addLayerMenuAnchor = null;
+    this.layerMenu = null;
+    this.timelineMenuAnchor = this.menuAnchorBelow(trigger, 186, 120);
+  }
+
+  private openLayerMenu(layerId: string, trigger: HTMLElement) {
+    if (this.layerMenu?.layerId === layerId) {
+      this.layerMenu = null;
+      return;
+    }
+    this.dismissFrameActionsPopup();
+    this.dismissTagActions();
+    this.dismissGotoEditor();
+    this.dismissTweenEditor();
+    this.addLayerMenuAnchor = null;
+    this.timelineMenuAnchor = null;
+    const pt = this.menuAnchorBelow(trigger, 176, 180);
+    this.layerMenu = { layerId, x: pt.x, y: pt.y, trigger };
+  }
+
+  private onLayerContextMenu(layerId: string, e: MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    this.dismissFrameActionsPopup();
+    this.dismissTagActions();
+    this.dismissGotoEditor();
+    this.dismissTweenEditor();
+    this.addLayerMenuAnchor = null;
+    this.timelineMenuAnchor = null;
+    const margin = 8;
+    const popW = 176;
+    const popH = 180;
+    const x = Math.max(margin, Math.min(window.innerWidth - margin - popW, e.clientX));
+    const y = Math.max(margin, Math.min(window.innerHeight - margin - popH, e.clientY));
+    this.layerMenu = {
+      layerId,
+      x,
+      y,
+      trigger: e.currentTarget as HTMLElement,
+    };
+  }
+
+  private deleteLayerById(layerId: string) {
+    const nonStage = this.layers.value.layers.filter((l) => l.kind !== "stage");
+    if (layerId === STAGE_LAYER_ID || nonStage.length <= 1) return;
+    this.emit("layer-delete", layerId);
   }
 
   private growAfterAddLayer() {
@@ -2844,6 +3485,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
     this.framesResizeObserver = null;
     this.clearViewRangeDrag();
     this.clearTagResizeListeners();
+    this.clearHoldResizeListeners();
+    this.clearAddLayerLongPress();
     this.clearCellLongPress();
     this.clearCellDragListeners();
     this.clearWrapTouchPan();
@@ -3000,6 +3643,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
       const spanEnd = keyframeSpanEnd(kf, duration);
       for (let f = kf.frame; f <= spanEnd; f++) tweenAt.set(f, kf.tween);
     }
+    const locked = this.isLayerLocked(layerId);
     const cells = Array.from({ length: duration }, (_, f) => html`
       <button
         type="button"
@@ -3010,6 +3654,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
           ? `Frame ${f + 1} · Tween (${TWEEN_EASE_LABEL[tweenAt.get(f)!.ease]})`
           : `Frame ${f + 1}`}
         @pointerdown=${(e: PointerEvent) => this.onCellDown(layerId, f, e)}
+        @contextmenu=${(e: MouseEvent) => this.onCellContextMenu(layerId, f, e)}
         @click=${(e: Event) => {
           // Don't bubble into the row's layer-select (which switches tools);
           // taps are handled in onCellUp.
@@ -3025,11 +3670,22 @@ export class FlipCelLayersPanel extends FloatingPanel {
     const cellMoving = selected !== null && this.moveDelta !== 0 && dup === null;
     const dupDelta = dup ? this.moveDelta : 0;
     const dupPreviewing = dup !== null && dupDelta !== 0;
+    const resize = this.holdResize?.layerId === layerId ? this.holdResize : null;
+    const resizeDelta = resize ? resize.previewEnd - resize.origEnd : 0;
 
     const moving = cellMoving;
     const spans = keyframes.map((kf) => {
-      const spanEnd = keyframeSpanEnd(kf, duration);
-      const len = keyframeSpanLength(kf, duration);
+      const baseEnd = keyframeSpanEnd(kf, duration);
+      const isResizedKf = resize !== null && kf.frame === resize.keyframeStart;
+      const isRippleShifted = resize !== null && kf.frame > resize.keyframeStart;
+      const displayStart = isRippleShifted ? kf.frame + resizeDelta : kf.frame;
+      const displayEnd = isResizedKf
+        ? resize.previewEnd
+        : isRippleShifted
+          ? baseEnd + resizeDelta
+          : baseEnd;
+      const spanEnd = baseEnd;
+      const len = Math.max(1, displayEnd - displayStart + 1);
       // While the selection is being dragged, the part of the artwork that
       // is leaving fades out (its would-be position renders as a ghost).
       const leaving =
@@ -3042,14 +3698,15 @@ export class FlipCelLayersPanel extends FloatingPanel {
         spanEnd >= reversing.start
           ? "reverse-hidden"
           : "";
+      const resizingClass = isResizedKf ? "resizing-hold" : "";
       // A one-frame span is just a keyframe: a dot (hollow when blank —
       // blank keyframes are always single-frame).
       if (len === 1) {
         const broken = kf.tween ? "span-dot--tween-broken" : "";
-        return html`<div class="span-dot ${kf.blank ? "" : "span-dot--filled"} ${broken} ${leaving} ${reverseHidden}" style="--f: ${kf.frame}"></div>`;
+        return html`<div class="span-dot ${kf.blank ? "" : "span-dot--filled"} ${broken} ${leaving} ${reverseHidden} ${resizingClass}" style="--f: ${displayStart}"></div>`;
       }
       // Held span: pill from the keyframe to its hold end. Tweens point at the next pose.
-      return html`<div class="span-pill ${this.tweenMark(kf)} ${leaving} ${reverseHidden}" style="--f: ${kf.frame}; --len: ${len}"></div>`;
+      return html`<div class="span-pill ${this.tweenMark(kf)} ${leaving} ${reverseHidden} ${resizingClass}" style="--f: ${displayStart}; --len: ${len}"></div>`;
     });
 
     // Would-be frames while dragging the selection: the selected slice of
@@ -3115,6 +3772,15 @@ export class FlipCelLayersPanel extends FloatingPanel {
       ></button>`,
     );
 
+    const resizable =
+      !locked && selected && sel?.layerIds.length === 1 && sel.layerIds[0] === layerId
+        ? this.singleResizableKeyframeForSelection(sel)
+        : null;
+    const selDisplayEnd =
+      selected && resize && resizable && resizable.kf.frame === resize.keyframeStart
+        ? resize.previewEnd
+        : selected?.end ?? 0;
+
     return html`
       <div class="frame-strip">
         <div class="frame-cells">${cells}</div>
@@ -3129,10 +3795,20 @@ export class FlipCelLayersPanel extends FloatingPanel {
                 this.timeline.value.editMultipleFrames ? "emf-on" : ""
               } ${this.selectionHoldPop ? "hold-pop" : ""}"
               style="--f: ${selected.start + (cellMoving ? this.moveDelta : 0)}; --len: ${
-                selected.end - selected.start + 1
+                Math.max(1, selDisplayEnd - selected.start + 1)
               }"
               @animationend=${this.onSelectionHoldPopEnd}
-            ></div>`
+            >${resizable && !cellMoving && !reversing
+              ? html`<button
+                  type="button"
+                  class="frame-selection-grab-ear ${resize ? "active" : ""}"
+                  title="Drag to extend or shorten hold (ripple-pushes later keyframes)"
+                  aria-label="Resize keyframe hold"
+                  @pointerdown=${(e: PointerEvent) =>
+                    this.onHoldResizeDown(layerId, resizable.kf.frame, resizable.spanEnd, e)}
+                  @click=${(e: Event) => e.stopPropagation()}
+                ></button>`
+              : nothing}</div>`
           : nothing}
         ${selected && dupPreviewing
           ? html`<div
@@ -3196,32 +3872,49 @@ export class FlipCelLayersPanel extends FloatingPanel {
     </svg>`;
   }
 
-  private renderLayerActionButtons(activeLayerId: string, nonStageCount: number) {
+  private renderLayerActionButtons() {
     return html`
-      <button
-        type="button"
-        class="layer-action-button"
-        data-help="layers.add"
-        aria-label="Add layer"
-        @click=${() => this.addLayer()}
-      >+</button>
-      ${this.inSymbol()
-        ? nothing
-        : html`<button
-            type="button"
-            class="layer-action-button"
-            data-help="layers.add-audio"
-            aria-label="Add audio layer"
-            @click=${() => this.addAudioLayer()}
-          >${phosphorIcon("speaker-high", 14)}</button>`}
-      <button
-        type="button"
-        class="layer-action-button layer-delete-current"
-        data-help="layers.delete"
-        aria-label="Delete current layer"
-        ?disabled=${activeLayerId === STAGE_LAYER_ID || nonStageCount <= 1}
-        @click=${() => this.deleteCurrentLayer()}
-      >${phosphorIcon("trash", 14)}</button>
+      <div class="layer-add-split" data-add-layer-menu>
+        <button
+          type="button"
+          class="layer-add-main"
+          data-help="layers.add"
+          title="Add vector layer (hold for more layer types)"
+          aria-label="Add layer"
+          @pointerdown=${(e: PointerEvent) => {
+            if (e.button !== 0 && e.pointerType === "mouse") return;
+            const trigger = e.currentTarget as HTMLElement;
+            this.clearAddLayerLongPress();
+            this.addLayerLongPressTimer = setTimeout(() => {
+              this.addLayerLongPressTimer = null;
+              this.suppressAddLayerClick = true;
+              this.openAddLayerMenu(trigger);
+            }, 380);
+          }}
+          @pointerup=${() => this.clearAddLayerLongPress()}
+          @pointercancel=${() => this.clearAddLayerLongPress()}
+          @pointerleave=${() => this.clearAddLayerLongPress()}
+          @click=${() => {
+            if (this.suppressAddLayerClick) {
+              this.suppressAddLayerClick = false;
+              return;
+            }
+            this.addLayerMenuAnchor = null;
+            this.addLayer();
+          }}
+        >${phosphorIcon("plus", 12)}</button>
+        <button
+          type="button"
+          class="layer-add-caret"
+          title="More layer types"
+          aria-label="More layer types"
+          aria-expanded=${this.addLayerMenuAnchor ? "true" : "false"}
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this.openAddLayerMenu(e.currentTarget as HTMLElement);
+          }}
+        >${phosphorIcon("caret-down", 9)}</button>
+      </div>
     `;
   }
 
@@ -3229,28 +3922,14 @@ export class FlipCelLayersPanel extends FloatingPanel {
     return html`
       <button type="button" class="tl-btn"
         data-help="timeline.keyframe"
+        title="Insert keyframe"
         aria-label="Turn this frame into a keyframe"
-        @click=${() => this.emit("keyframe-add", { blank: false })}>K</button>
+        @click=${() => this.emit("keyframe-add", { blank: false })}>${phosphorIcon("keyframe-add", 14)}</button>
       <button type="button" class="tl-btn"
         data-help="timeline.blank"
+        title="Insert blank keyframe"
         aria-label="Convert to blank"
-        @click=${() => this.emit("keyframe-add", { blank: true })}>B</button>
-      <button type="button" class="tl-btn"
-        data-help="timeline.clear"
-        aria-label="Delete selected frames"
-        @click=${() => {
-          const sel = this.frameSelection;
-          this.clearFrameSelection();
-          if (!sel) {
-            this.emit("keyframe-remove", null);
-            return;
-          }
-          this.emit("keyframe-remove", {
-            layerIds: sel.layerIds,
-            start: sel.start,
-            end: sel.end,
-          });
-        }}>C</button>
+        @click=${() => this.emit("keyframe-add", { blank: true })}>${phosphorIcon("keyframe-blank", 14)}</button>
     `;
   }
 
@@ -3468,71 +4147,296 @@ export class FlipCelLayersPanel extends FloatingPanel {
     `;
   }
 
-  private renderGotoHeaderButton() {
-    const { activeLayerId } = this.layers.value;
-    const symbol = this.layerKindOf(activeLayerId) === "symbol";
-    const frame = this.timeline.value.currentFrame;
-    const marker = symbol ? this.gotoAt(activeLayerId, frame) : undefined;
-    return html`<button
-      type="button"
-      class="tl-btn ${marker ? "on" : ""}"
-      data-goto-trigger
-      title=${marker ? `Goto ${marker.label} (click to edit)` : "Add goto marker at this frame"}
-      aria-label="Goto"
-      ?disabled=${!symbol}
-      @click=${(e: Event) => {
-        if (!symbol) return;
-        if (!marker) {
-          this.emitGoto(activeLayerId, frame, { kind: "frame", frame: 0 });
-          return;
-        }
-        this.openGotoEditor(activeLayerId, frame, e.currentTarget as HTMLElement);
-      }}
-    >Go</button>`;
-  }
-
-  private renderTweenHeaderButton() {
-    const { activeLayerId } = this.layers.value;
-    const symbol = this.layerKindOf(activeLayerId) === "symbol";
-    const frame = this.timeline.value.currentFrame;
-    const tween = symbol ? this.coveringTween(activeLayerId, frame) : undefined;
-    return html`<button
-      type="button"
-      class="tl-btn ${tween ? "on" : ""}"
-      data-tween-trigger
-      title=${tween ? `Tween · ${TWEEN_EASE_LABEL[tween.ease]} (click to edit)` : "Enable tween to the next keyframe"}
-      aria-label="Tween"
-      ?disabled=${!symbol}
-      @click=${(e: Event) => {
-        if (!symbol) return;
-        if (!tween) {
-          this.emitTween(activeLayerId, frame, "linear");
-          return;
-        }
-        this.openTweenEditor(activeLayerId, frame, e.currentTarget as HTMLElement);
-      }}
-    >Tw</button>`;
-  }
-
   private renderKeyframeActions() {
     const t = this.timeline.value;
     return html`
       <div class="timeline-keyframe-actions">
         ${this.renderKeyframeEditButtons()}
-        <button type="button" class="tl-btn"
-          data-help="timeline.tag"
-          aria-label="Create a tag from the selected frames"
-          @click=${() => this.onCreateTagClick()}>T</button>
-        <button type="button" class="tl-btn ${t.autoHold ? "on" : ""}"
-          data-help="timeline.auto-hold"
-          aria-label="Auto hold: keep the last drawing going"
-          @click=${() => autoHoldStore.set(!autoHoldStore.get())}>AH</button>
         <button type="button" class="tl-btn ${t.editMultipleFrames ? "on" : ""}"
           data-help="timeline.emf"
+          title="Edit Multiple Frames"
           aria-label="Edit multiple frames at once"
-          @click=${() => this.onEmfToggle()}>EMF</button>
-        ${this.renderTweenHeaderButton()}
-        ${this.renderGotoHeaderButton()}
+          @click=${() => this.onEmfToggle()}>${phosphorIcon("edit-multiple-frames", 14)}</button>
+        <button type="button" class="tl-btn ${this.timelineMenuAnchor ? "on" : ""}"
+          data-timeline-menu
+          title="Timeline options"
+          aria-label="Timeline options"
+          aria-expanded=${this.timelineMenuAnchor ? "true" : "false"}
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this.openTimelineMenu(e.currentTarget as HTMLElement);
+          }}>${phosphorIcon("dots-three", 14)}</button>
+      </div>
+    `;
+  }
+
+  private renderAddLayerMenu() {
+    const pos = this.addLayerMenuAnchor;
+    if (!pos) return nothing;
+    return html`
+      <div
+        class="tl-popover-menu"
+        style="left: ${pos.x}px; top: ${pos.y}px"
+        data-interactive
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="frame-actions-shell">
+          <div class="frame-actions-face">
+            <button
+              type="button"
+              class="tl-menu-item"
+              @click=${() => {
+                this.addLayerMenuAnchor = null;
+                this.addLayer();
+              }}
+            >
+              <span class="tl-menu-item-left">
+                ${phosphorIcon("plus", 13)}
+                <span>Vector Layer</span>
+              </span>
+            </button>
+            ${this.inSymbol()
+              ? nothing
+              : html`
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    data-help="layers.add-audio"
+                    @click=${() => {
+                      this.addLayerMenuAnchor = null;
+                      void this.addAudioLayer();
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("speaker-high", 13)}
+                      <span>Audio Layer…</span>
+                    </span>
+                  </button>
+                `}
+            <button
+              type="button"
+              class="tl-menu-item"
+              @click=${() => {
+                this.addLayerMenuAnchor = null;
+                void this.addImageLayer();
+              }}
+            >
+              <span class="tl-menu-item-left">
+                ${phosphorIcon("image-plus", 13)}
+                <span>Image Layer…</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderTimelineMenu() {
+    const pos = this.timelineMenuAnchor;
+    if (!pos) return nothing;
+    const t = this.timeline.value;
+    return html`
+      <div
+        class="tl-popover-menu"
+        style="left: ${pos.x}px; top: ${pos.y}px"
+        data-interactive
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="frame-actions-shell">
+          <div class="frame-actions-face">
+            <button
+              type="button"
+              class="tl-menu-item"
+              data-help="timeline.auto-hold"
+              @click=${() => {
+                autoHoldStore.set(!autoHoldStore.get());
+                this.timelineMenuAnchor = null;
+              }}
+            >
+              <span class="tl-menu-item-left">Auto Hold</span>
+              ${t.autoHold
+                ? html`<span class="tl-menu-check">${phosphorIcon("check", 12)}</span>`
+                : nothing}
+            </button>
+            <button
+              type="button"
+              class="tl-menu-item"
+              data-help="timeline.tag"
+              @click=${() => {
+                this.timelineMenuAnchor = null;
+                this.onCreateTagClick();
+              }}
+            >
+              <span class="tl-menu-item-left">
+                ${phosphorIcon("tag", 13)}
+                <span>Create Frame Tag</span>
+              </span>
+            </button>
+            <div class="tl-menu-divider"></div>
+            <button
+              type="button"
+              class="tl-menu-item negative"
+              data-help="timeline.clear"
+              @click=${() => {
+                this.timelineMenuAnchor = null;
+                const sel = this.frameSelection;
+                this.clearFrameSelection();
+                if (!sel) {
+                  this.emit("keyframe-remove", null);
+                  return;
+                }
+                this.emit("keyframe-remove", {
+                  layerIds: sel.layerIds,
+                  start: sel.start,
+                  end: sel.end,
+                });
+              }}
+            >
+              <span class="tl-menu-item-left">
+                ${phosphorIcon("trash", 13)}
+                <span>Clear Frames</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderLayerMenu() {
+    const menu = this.layerMenu;
+    if (!menu) return nothing;
+    const displayLayers = this.layers.value.layers
+      .filter((l) => l.kind !== "stage")
+      .reverse();
+    const idx = displayLayers.findIndex((l) => l.id === menu.layerId);
+    if (idx < 0) return nothing;
+    const layer = displayLayers[idx]!;
+    const below = displayLayers[idx + 1];
+    const canMergeDown =
+      idx < displayLayers.length - 1 &&
+      layer.kind === "regular" &&
+      below?.kind === "regular";
+    const canDelete = layer.id !== STAGE_LAYER_ID && displayLayers.length > 1;
+    const track = this.timeline.value.tracks.find((tr) => tr.id === layer.id);
+    const missingId = (track?.assetIds ?? []).find(
+      (id) => this.assetStatus.value[id] === "missing",
+    );
+
+    return html`
+      <div
+        class="tl-popover-menu"
+        style="left: ${menu.x}px; top: ${menu.y}px"
+        data-interactive
+        @pointerdown=${(e: Event) => e.stopPropagation()}
+      >
+        <div class="frame-actions-shell">
+          <div class="frame-actions-face">
+            <button
+              type="button"
+              class="tl-menu-item"
+              @click=${(e: Event) => {
+                this.layerMenu = null;
+                this.startLayerRename(layer.id, layer.name, e);
+              }}
+            >
+              <span class="tl-menu-item-left">Rename</span>
+            </button>
+            ${layer.kind !== "audio"
+              ? html`
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    @click=${(e: Event) => {
+                      const anchor = menu.trigger ?? (e.currentTarget as HTMLElement);
+                      this.layerMenu = null;
+                      this.emit("layer-fx-open", { layerId: layer.id, anchor });
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      <span>Layer FX…</span>
+                    </span>
+                    ${(layer.fxCount ?? 0) > 0
+                      ? html`<span class="tl-menu-check">${layer.fxCount}</span>`
+                      : nothing}
+                  </button>
+                `
+              : nothing}
+            ${layer.kind === "symbol" && layer.symbolId
+              ? html`
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    @click=${() => {
+                      const symbolId = layer.symbolId!;
+                      this.layerMenu = null;
+                      this.emit("symbol-edit", { id: symbolId });
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("symbol", 13)}
+                      <span>Edit Symbol</span>
+                    </span>
+                  </button>
+                `
+              : nothing}
+            ${layer.kind === "regular"
+              ? html`
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    data-help="layers.merge-down"
+                    ?disabled=${!canMergeDown}
+                    @click=${(e: Event) => {
+                      this.layerMenu = null;
+                      this.mergeDown(layer.id, e);
+                    }}
+                  >
+                    <span class="tl-menu-item-left">Merge Down</span>
+                  </button>
+                `
+              : nothing}
+            ${missingId
+              ? html`
+                  <button
+                    type="button"
+                    class="tl-menu-item"
+                    @click=${(e: Event) => {
+                      this.layerMenu = null;
+                      void this.relinkLayerAsset(
+                        layer.id,
+                        missingId,
+                        layer.kind ?? "regular",
+                        e,
+                      );
+                    }}
+                  >
+                    <span class="tl-menu-item-left">
+                      ${phosphorIcon("link", 13)}
+                      <span>Relink File…</span>
+                    </span>
+                  </button>
+                `
+              : nothing}
+            <div class="tl-menu-divider"></div>
+            <button
+              type="button"
+              class="tl-menu-item negative"
+              data-help="layers.delete"
+              ?disabled=${!canDelete}
+              @click=${() => {
+                this.layerMenu = null;
+                this.deleteLayerById(layer.id);
+              }}
+            >
+              <span class="tl-menu-item-left">
+                ${phosphorIcon("trash", 13)}
+                <span>Delete Layer</span>
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -3544,7 +4448,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
     // document as the fixed background but has no row in the panel.
     const displayLayers = layers.filter((l) => l.kind !== "stage").reverse();
     const stripLayers = displayLayers;
-    const nonStageCount = displayLayers.length;
     const frames = Array.from({ length: t.duration }, (_, i) => i);
     const keyframesByTrack = new Map(
       t.tracks.map((track) => [track.id, track.keyframes]),
@@ -3560,7 +4463,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
             <div class="timeline-row">
               <div class="header-group timeline-actions">
                 <div class="timeline-layer-actions">
-                  ${this.renderLayerActionButtons(activeLayerId, nonStageCount)}
+                  ${this.renderLayerActionButtons()}
                 </div>
                 ${this.renderKeyframeActions()}
               </div>
@@ -3642,12 +4545,6 @@ export class FlipCelLayersPanel extends FloatingPanel {
                           layer,
                           soloLayerId,
                         );
-                        // displayLayers is top → bottom; merge needs a neighbor below.
-                        const below = displayLayers[i + 1];
-                        const canMergeDown =
-                          i < displayLayers.length - 1 &&
-                          layer.kind === "regular" &&
-                          below?.kind === "regular";
                         const track = t.tracks.find((tr) => tr.id === layer.id);
                         const missingId = (track?.assetIds ?? []).find(
                           (id) => this.assetStatus.value[id] === "missing",
@@ -3660,6 +4557,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                           @pointermove=${this.onRowMove}
                           @pointerup=${this.onRowUp}
                           @pointercancel=${this.cancelRowDrag}
+                          @contextmenu=${(e: MouseEvent) => this.onLayerContextMenu(layer.id, e)}
                           @click=${() => {
                             if (this.suppressRowClick) return;
                             this.selectLayer(layer.id);
@@ -3707,20 +4605,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                 `}
                           </div>
                           <div class="layer-row-controls">
-                            <button
-                              type="button"
-                              class="layer-control lock-btn ${layer.locked ? "on" : ""}"
-                              data-help="layers.lock"
-                              aria-label=${layer.locked ? "Unlock layer" : "Lock layer"}
-                              @click=${(e: Event) => this.toggleLock(layer.id, e)}
-                            >
-                              ${phosphorIcon(layer.locked ? "lock" : "lock-open", 14)}
-                            </button>
-                            ${missingId && layer.kind !== "audio"
+                            ${missingId
                               ? html`
                                   <button
                                     type="button"
-                                    class="layer-control"
+                                    class="layer-control relink-btn"
                                     title="Relink missing file"
                                     aria-label="Relink missing file"
                                     @click=${(e: Event) =>
@@ -3743,6 +4632,26 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                   </button>
                                 `
                               : nothing}
+                            ${layer.kind !== "audio" && (layer.fxCount ?? 0) > 0
+                              ? html`
+                                  <button
+                                    type="button"
+                                    class="layer-control fx-btn has-fx"
+                                    title=${`Layer FX (${layer.fxCount} active)`}
+                                    aria-label="Layer FX"
+                                    @click=${(e: Event) => this.openLayerFx(layer.id, e)}
+                                  >FX</button>
+                                `
+                              : nothing}
+                            <button
+                              type="button"
+                              class="layer-control lock-btn ${layer.locked ? "on" : ""}"
+                              data-help="layers.lock"
+                              aria-label=${layer.locked ? "Unlock layer" : "Lock layer"}
+                              @click=${(e: Event) => this.toggleLock(layer.id, e)}
+                            >
+                              ${phosphorIcon(layer.locked ? "lock" : "lock-open", 14)}
+                            </button>
                             <button
                               type="button"
                               class="layer-control visibility-btn ${!layer.visible ? "dim" : ""}"
@@ -3767,51 +4676,19 @@ export class FlipCelLayersPanel extends FloatingPanel {
                                 14,
                               )}
                             </button>
-                            ${layer.kind === "audio"
-                              ? html`
-                                  <button
-                                    type="button"
-                                    class="layer-control relink-btn"
-                                    title=${missingId ? "Relink missing file" : "Relink file"}
-                                    aria-label="Relink file"
-                                    ?disabled=${!missingId}
-                                    @click=${(e: Event) =>
-                                      missingId &&
-                                      this.relinkLayerAsset(layer.id, missingId, "audio", e)}
-                                  >
-                                    ${phosphorIcon("link", 14)}
-                                  </button>
-                                `
-                                : html`
-                                  <button
-                                    type="button"
-                                    class="layer-control fx-btn ${(layer.fxCount ?? 0) > 0 ? "has-fx" : ""}"
-                                    title=${(layer.fxCount ?? 0) > 0 ? `Layer FX (${layer.fxCount} active)` : "Layer FX"}
-                                    aria-label="Layer FX"
-                                    @click=${(e: Event) => this.openLayerFx(layer.id, e)}
-                                  >FX</button>
-                                  ${layer.kind === "symbol"
-                                    ? html`<button
-                                        type="button"
-                                        class="layer-control symbol-edit-btn"
-                                        title="Edit Symbol"
-                                        aria-label="Edit Symbol"
-                                        ?disabled=${!layer.symbolId}
-                                        @click=${(e: Event) => {
-                                          e.stopPropagation();
-                                          if (layer.symbolId) this.emit("symbol-edit", { id: layer.symbolId });
-                                        }}
-                                      >${phosphorIcon("symbol", 14)}</button>`
-                                    : html`<button
-                                        type="button"
-                                        class="layer-control merge-down-btn"
-                                        data-help="layers.merge-down"
-                                        title=${canMergeDown ? "Merge Down" : "Merge Down (vector layers only)"}
-                                        aria-label="Merge Down"
-                                        ?disabled=${!canMergeDown}
-                                        @click=${(e: Event) => this.mergeDown(layer.id, e)}
-                                      >M</button>`}
-                                `}
+                            <button
+                              type="button"
+                              class="layer-control layer-menu-btn"
+                              data-layer-menu
+                              title="Layer options"
+                              aria-label="Layer options"
+                              @click=${(e: Event) => {
+                                e.stopPropagation();
+                                this.openLayerMenu(layer.id, e.currentTarget as HTMLElement);
+                              }}
+                            >
+                              ${phosphorIcon("dots-three", 14)}
+                            </button>
                           </div>
                         </div>
                       `;
@@ -3822,7 +4699,7 @@ export class FlipCelLayersPanel extends FloatingPanel {
                 <div class="frames-group">
                 <div class="frames-viewport" @scroll=${this.onFramesViewportScroll}>
                   <div
-                    class="frames-content"
+                    class="frames-content ${this.frameCellW < 12 ? "compact-frames" : ""}"
                     style="--playhead-f: ${t.currentFrame}"
                   >
                     ${guard(
@@ -3840,6 +4717,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
                         soloLayerId,
                         layers,
                         this.audioDrag,
+                        this.holdResize,
+                        this.frameActionsOpen,
                         this.assetStatus.value,
                       ],
                       () => html`
@@ -3888,6 +4767,9 @@ export class FlipCelLayersPanel extends FloatingPanel {
         ${this.renderTagActionsPopover()}
         ${this.renderGotoActionsPopover()}
         ${this.renderTweenActionsPopover()}
+        ${this.renderAddLayerMenu()}
+        ${this.renderTimelineMenu()}
+        ${this.renderLayerMenu()}
       </div>
     `;
   }
