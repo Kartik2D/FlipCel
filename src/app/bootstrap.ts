@@ -861,6 +861,7 @@ class App {
     bus.on(Events.FRAME_NUDGE, (delta: number) =>
       this.onFrameNudgeShortcut(delta >= 0 ? 1 : -1),
     );
+    bus.on(Events.TIMELINE_FIT_ZOOM, () => this.layersPanel?.toggleFitZoom());
     bus.on(Events.TOGGLE_PANELS, () => this.topBarPanel?.toggleAllPanels());
     bus.on(Events.DELETE_SELECTION, () => this.onDeleteSelection());
     bus.on(Events.CONVERT_TO_SYMBOL, () => this.convertSelectionToSymbol());

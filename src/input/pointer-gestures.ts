@@ -567,6 +567,11 @@ export class UnifiedInputManager {
         bus.emit(Events.HOLD_STEP, -1);
         return;
       }
+      if (e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        bus.emit(Events.TIMELINE_FIT_ZOOM, null);
+        return;
+      }
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (e.key === "ArrowRight" || e.key === "ArrowLeft") {

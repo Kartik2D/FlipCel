@@ -1284,9 +1284,9 @@ export class DocumentManager {
     const keyframes: Keyframe[] =
       frame > 0
         ? [
-            { frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 },
-            { frameIndex: frame, contentId, holdUntil },
-          ]
+          { frameIndex: 0, contentId: EMPTY_CONTENT_ID, holdUntil: 0 },
+          { frameIndex: frame, contentId, holdUntil },
+        ]
         : [{ frameIndex: frame, contentId, holdUntil }];
     const track: LayerTrack = {
       id,
@@ -2203,9 +2203,11 @@ export class DocumentManager {
 
   /**
    * Resize the hold span of the keyframe starting at `keyframeStart` to end at
-   * `newHoldUntil` (inclusive), ripple-shifting all subsequent keyframes (and
-   * symbol goto markers) on the same track by the same delta. Grows timeline
-   * duration automatically if pushed past the current end. Returns true if changed.
+   * `newHoldUntil` (inclusive). Empty frames absorb growth without pushing
+   * later keyframes; only when the resized span collides with a subsequent
+   * keyframe are colliding keyframes (and their goto markers) ripple-pushed
+   * forward by the overlap. Shortening leaves empty space without pulling
+   * later keyframes. Grows timeline duration automatically if needed.
    */
   resizeKeyframeHoldRipple(
     layerId: string,
@@ -2221,32 +2223,54 @@ export class DocumentManager {
 
     const oldHoldUntil = kf.holdUntil;
     const clampedEnd = Math.max(kf.frameIndex, Math.min(9998, Math.round(newHoldUntil)));
-    const delta = clampedEnd - oldHoldUntil;
-    if (delta === 0) return false;
+    if (clampedEnd === oldHoldUntil) return false;
 
-    // Ensure ripple-push doesn't exceed the 9999 max frame limit.
-    const lastKf = track.keyframes[track.keyframes.length - 1]!;
-    const maxAllowedDelta = 9998 - lastKf.holdUntil;
-    const appliedDelta = delta > 0 ? Math.min(delta, maxAllowedDelta) : delta;
-    if (appliedDelta === 0) return false;
+    // If extending, compute collision-only push per later keyframe (empty gaps absorb growth).
+    const shifts = new Map<number, number>(); // keyframe index -> shift amount
+    if (clampedEnd > oldHoldUntil) {
+      let prevEnd = clampedEnd;
+      let overflow = 0;
+      for (let i = idx + 1; i < track.keyframes.length; i++) {
+        const later = track.keyframes[i]!;
+        if (later.frameIndex <= prevEnd) {
+          const push = prevEnd + 1 - later.frameIndex;
+          shifts.set(i, push);
+          prevEnd = later.holdUntil + push;
+          if (prevEnd > 9998) {
+            overflow = Math.max(overflow, prevEnd - 9998);
+          }
+        } else {
+          // Empty gap absorbs the rest — later keyframes are untouched.
+          break;
+        }
+      }
+      if (overflow > 0) {
+        const adjustedEnd = Math.max(kf.frameIndex, clampedEnd - overflow);
+        if (adjustedEnd === oldHoldUntil) return false;
+        return this.resizeKeyframeHoldRipple(layerId, keyframeStart, adjustedEnd);
+      }
+    }
 
-    kf.holdUntil = oldHoldUntil + appliedDelta;
+    const oldRanges: Array<{ start: number; end: number; push: number }> = [];
+    kf.holdUntil = clampedEnd;
     if (kf.holdUntil <= kf.frameIndex) {
       delete kf.tween;
     }
 
-    for (let i = idx + 1; i < track.keyframes.length; i++) {
+    for (const [i, push] of shifts.entries()) {
       const later = track.keyframes[i]!;
-      later.frameIndex += appliedDelta;
-      later.holdUntil += appliedDelta;
+      oldRanges.push({ start: later.frameIndex, end: later.holdUntil, push });
+      later.frameIndex += push;
+      later.holdUntil += push;
     }
 
-    if (track.gotos?.length) {
+    if (track.gotos?.length && oldRanges.length > 0) {
       assignGotos(
         track,
-        track.gotos.map((g) =>
-          g.frame > oldHoldUntil ? { ...g, frame: g.frame + appliedDelta } : g,
-        ),
+        track.gotos.map((g) => {
+          const hit = oldRanges.find((r) => g.frame >= r.start && g.frame <= r.end);
+          return hit ? { ...g, frame: g.frame + hit.push } : g;
+        }),
       );
     }
 
@@ -2432,11 +2456,11 @@ export class DocumentManager {
         ...(fx ? { fx } : {}),
         ...(isSymbolTrack(track)
           ? (() => {
-              const gotos = (track.gotos ?? [])
-                .filter((g) => g.frame >= start && g.frame <= end)
-                .map((g) => ({ frame: g.frame - start, target: { ...g.target } }));
-              return gotos.length > 0 ? { gotos } : {};
-            })()
+            const gotos = (track.gotos ?? [])
+              .filter((g) => g.frame >= start && g.frame <= end)
+              .map((g) => ({ frame: g.frame - start, target: { ...g.target } }));
+            return gotos.length > 0 ? { gotos } : {};
+          })()
           : {}),
         keyframes: usable.map((k) => ({
           frameIndex: k.frameIndex - start,
@@ -2918,9 +2942,9 @@ export class DocumentManager {
           kf.contentId === EMPTY_CONTENT_ID
             ? start
             : Math.min(
-                newDuration - 1,
-                Math.max(start, Math.round((kf.holdUntil + 1) * ratio) - 1),
-              );
+              newDuration - 1,
+              Math.max(start, Math.round((kf.holdUntil + 1) * ratio) - 1),
+            );
         // Collisions from downscaling: the later keyframe wins.
         while (
           remapped.length > 0 &&
@@ -3138,8 +3162,8 @@ export class DocumentManager {
         };
       }),
       this.renderer.getActiveLayerId() ??
-        this.tracks[this.tracks.length - 1]?.id ??
-        STAGE_LAYER_ID,
+      this.tracks[this.tracks.length - 1]?.id ??
+      STAGE_LAYER_ID,
     );
 
     const fallbackFrame =
@@ -3488,10 +3512,10 @@ export class DocumentManager {
     const prevEmf =
       this.editMultipleFrames && this.emfRange
         ? {
-            start: this.emfRange.start,
-            end: this.emfRange.end,
-            layerIds: [...this.emfRange.layerIds],
-          }
+          start: this.emfRange.start,
+          end: this.emfRange.end,
+          layerIds: [...this.emfRange.layerIds],
+        }
         : null;
     this.clearEditMultipleFramesState();
     this.frameRate = state.frameRate;
@@ -3590,7 +3614,7 @@ export class DocumentManager {
 
     let validActive =
       activeLayerId === STAGE_LAYER_ID ||
-      this.tracks.some((t) => t.id === activeLayerId)
+        this.tracks.some((t) => t.id === activeLayerId)
         ? activeLayerId
         : this.tracks[this.tracks.length - 1]?.id ?? STAGE_LAYER_ID;
 
@@ -4077,30 +4101,30 @@ export class DocumentManager {
           holdUntil: k.holdUntil,
           ...(k.tween
             ? {
-                tween: {
-                  ease: k.tween.ease,
-                  active: tweenIsActive(t, k, (id) => this.content.get(id) ?? ""),
-                },
-              }
+              tween: {
+                ease: k.tween.ease,
+                active: tweenIsActive(t, k, (id) => this.content.get(id) ?? ""),
+              },
+            }
             : {}),
         })),
         ...(t.gotos?.length
           ? {
-              gotos: t.gotos.map((g) => ({
-                frame: g.frame,
-                target: { ...g.target },
-                label: this.gotoLabel(t, g),
-              })),
-            }
+            gotos: t.gotos.map((g) => ({
+              frame: g.frame,
+              target: { ...g.target },
+              label: this.gotoLabel(t, g),
+            })),
+          }
           : {}),
         ...(trackKind(t) === "audio" && t.audio
           ? {
-              audio: {
-                assetId: t.audio.assetId,
-                startFrame: t.audio.startFrame,
-                durationFrames: this.audioDurationFrames(t.audio.assetId),
-              },
-            }
+            audio: {
+              assetId: t.audio.assetId,
+              startFrame: t.audio.startFrame,
+              durationFrames: this.audioDurationFrames(t.audio.assetId),
+            },
+          }
           : {}),
         assetIds: this.trackAssetIds(t),
       })),

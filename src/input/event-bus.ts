@@ -90,6 +90,8 @@ export const Events = {
   HOLD_STEP: "timeline:hold-step",
   /** Alt+ArrowLeft / Alt+ArrowRight: nudge selected frames by 1 frame. */
   FRAME_NUDGE: "timeline:frame-nudge",
+  /** Shift+Z: toggle timeline Fit-All <-> previous edit zoom. */
+  TIMELINE_FIT_ZOOM: "timeline:fit-zoom",
   TOGGLE_PANELS: "ui:toggle-panels",
   /** Delete / Backspace: remove the current selection. */
   DELETE_SELECTION: "edit:delete-selection",

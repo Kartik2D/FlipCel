@@ -335,6 +335,12 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
     ).detail;
     deps.onTimelineFrameSelect(frame, layerId, { navigateOnly });
   });
+  layersPanel.addEventListener("duration-set", (e: Event) => {
+    deps.onDurationSet((e as CustomEvent<number>).detail);
+  });
+  layersPanel.addEventListener("frame-rate-change", (e: Event) => {
+    deps.onFrameRateChange((e as CustomEvent<number>).detail);
+  });
   // Jog wheel: signed frame steps, wrapping around the timeline ends.
   wheelPanel.addEventListener("frame-step", (e: Event) => {
     const delta = (e as CustomEvent<number>).detail;

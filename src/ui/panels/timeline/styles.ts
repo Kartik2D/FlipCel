@@ -3,31 +3,83 @@ import { css } from "lit";
 export const timelinePanelStyles = css`
   :host {
     --frame-cell-w: 20px;
+    --layers-row-size: 28px;
+    --layers-control-size: 22px;
+    --layers-side-width: 214px;
+    --tl-ruler-h: 24px;
+    --tl-bar-h: 28px;
   }
 
-  .timeline-actions {
+  @media (max-width: 640px) {
+    :host {
+      --layers-side-width: clamp(148px, 40vw, 210px);
+    }
+  }
+
+  @media (pointer: coarse) {
+    :host {
+      --layers-row-size: 36px;
+      --layers-control-size: 26px;
+      --tl-bar-h: 32px;
+    }
+  }
+
+  /* ---- Docked Context-Aware Top Bar ---- */
+
+  .tl-context-bar {
     display: flex;
     flex-direction: row;
     align-items: center;
-    justify-content: space-between;
-    width: var(--layers-side-width, 168px);
-    flex: 0 0 auto;
     gap: 6px;
+    height: var(--tl-bar-h);
+    flex: 0 0 auto;
+    margin-bottom: 4px;
     min-width: 0;
   }
 
-  .timeline-layer-actions {
+  .tl-context-left {
     display: flex;
-    flex-direction: row;
     align-items: center;
-    gap: 2px;
+    justify-content: flex-start;
+    gap: 6px;
+    width: var(--layers-side-width);
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .tl-bar-sep {
+    width: 1px;
+    height: 14px;
+    background: color-mix(in srgb, var(--flipcel-text-muted, #888) 32%, transparent);
+    flex: 0 0 auto;
+  }
+
+  .tl-context-right {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tl-context-right::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tl-strip-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     flex: 0 0 auto;
   }
 
   .layer-add-split {
     display: inline-flex;
     align-items: stretch;
-    border-radius: 4px;
+    border-radius: 5px;
     overflow: hidden;
     background: var(--block-depth-color, var(--flipcel-panel-depth));
     height: var(--layers-control-size);
@@ -42,84 +94,375 @@ export const timelinePanelStyles = css`
     padding: 0;
     margin: 0;
     background: transparent;
-    color: var(--flipcel-text-muted, #888);
+    color: var(--flipcel-text-primary, #e2e2e2);
     cursor: pointer;
     height: 100%;
     -webkit-tap-highlight-color: transparent;
+    transition: background 80ms ease;
   }
 
   .layer-add-split .layer-add-main {
-    width: var(--layers-control-size);
+    width: 24px;
   }
 
   .layer-add-split .layer-add-caret {
-    width: 12px;
-    border-left: 1px solid color-mix(in srgb, var(--block-border, #555) 28%, transparent);
+    width: 14px;
+    border-left: 1px solid color-mix(in srgb, var(--flipcel-text-primary, #e2e2e2) 18%, transparent);
   }
 
   .layer-add-split .layer-add-main:hover,
-  .layer-add-split .layer-add-caret:hover {
-    background: color-mix(in srgb, var(--flipcel-text-primary, #fff) 10%, transparent);
-    color: var(--flipcel-text-primary, #f0f0f0);
+  .layer-add-split .layer-add-caret:hover,
+  .layer-add-split .layer-add-caret.on {
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 28%, transparent);
+    color: var(--flipcel-text-primary, #ffffff);
   }
 
-  .timeline-keyframe-actions {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 2px;
-    flex: 0 1 auto;
-    min-width: 0;
-    margin-left: auto;
-  }
-
-  .timeline-actions .tl-btn {
-    min-width: var(--layers-control-size);
-    width: var(--layers-control-size);
-    padding: 0;
-    font-size: 10px;
-    letter-spacing: -0.02em;
-  }
-
-  .timeline-actions .tl-btn svg {
-    display: block;
-  }
-
-  /* ---- Timeline (Flash-style frames grid merged into the layer rows) ---- */
-
-  .tl-btn {
-    min-width: 24px;
-    height: var(--layers-control-size);
-    padding: 0 5px;
-    border: none;
-    border-radius: 4px;
-    background: var(--block-depth-color, var(--flipcel-panel-depth));
-    color: var(--flipcel-text-muted, #666);
-    font: inherit;
-    font-weight: 600;
-    line-height: 1;
-    cursor: pointer;
+  .tl-bar-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 4px;
+    height: var(--layers-control-size);
+    padding: 0 7px;
+    border: none;
+    border-radius: 5px;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    color: var(--flipcel-text-primary, #e2e2e2);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
     -webkit-tap-highlight-color: transparent;
+    transition: background 80ms ease, color 80ms ease;
   }
 
-  .tl-btn:hover {
-    filter: brightness(0.95);
+  .tl-bar-btn.icon-only {
+    width: var(--layers-control-size);
+    padding: 0;
   }
 
-  .tl-btn.on {
-    background: var(--flipcel-accent, var(--panel-accent, #4a6fb5));
+  .tl-bar-btn svg {
+    display: block;
+    flex: 0 0 auto;
+  }
+
+  .tl-bar-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 22%, var(--block-depth-color, var(--flipcel-panel-depth)));
+  }
+
+  .tl-bar-btn.on {
+    background: var(--flipcel-accent, #5a74d8);
     color: var(--flipcel-accent-contrast, #ffffff);
   }
 
-  /* Two real columns: a fixed name/controls column and a frames column
-     that is the only horizontal scroller. Vertical scrolling happens in
-     .layer-scroll and moves both columns together. Wheel + one-finger
-     touch pan on the wrap apply both axes; long-press starts selection.
-     The wrap is the positioning context for the guttered vertical scrollbar. */
+  .tl-bar-btn.negative {
+    color: var(--flipcel-negative, #d66868);
+  }
+
+  .tl-bar-btn.negative:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--flipcel-negative, #d66868) 24%, var(--block-depth-color, var(--flipcel-panel-depth)));
+  }
+
+  /* Hold stepper (− [Nf] +) inside docked selection bar */
+  .hold-stepper {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 5px;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    overflow: hidden;
+    height: var(--layers-control-size);
+  }
+
+  .hold-stepper-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--flipcel-text-primary, #e6e6e6);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .hold-stepper-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 28%, transparent);
+  }
+
+  .hold-stepper-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .hold-stepper-val {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 100%;
+    padding: 0 3px;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--flipcel-text-primary, #f0f0f0);
+    cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .tag-action-name {
+    width: 116px;
+    height: var(--layers-control-size);
+    margin: 0;
+    padding: 0 7px;
+    border: 1px solid color-mix(in srgb, var(--block-border, #666) 35%, transparent);
+    border-radius: 5px;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--flipcel-text-primary, #f0f0f0);
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    outline: none;
+  }
+
+  .tag-action-name:focus {
+    border-color: var(--flipcel-accent, #5a74d8);
+  }
+
+  /* ---- Ruler Row (Adaptive Frames / Seconds + Tags + Slim Playhead) ---- */
+
+  .timeline-ruler-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    height: var(--tl-ruler-h);
+    flex: 0 0 auto;
+    margin-bottom: 3px;
+    min-width: 0;
+  }
+
+  .timeline-ruler-spacer {
+    width: var(--layers-side-width);
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 1px;
+    box-sizing: border-box;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--flipcel-text-muted, #9a9a9a);
+    user-select: none;
+  }
+
+  .tl-meta-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tl-meta-input {
+    width: 32px;
+    height: 20px;
+    margin: 0;
+    padding: 0 3px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    box-sizing: border-box;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    color: var(--flipcel-text-primary, #e6e6e6);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+    -moz-appearance: textfield;
+  }
+
+  .tl-meta-input::-webkit-inner-spin-button,
+  .tl-meta-input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  .tl-meta-input:hover {
+    border-color: color-mix(in srgb, var(--flipcel-text-muted, #888) 40%, transparent);
+  }
+
+  .tl-meta-input:focus {
+    border-color: var(--flipcel-accent, #5a74d8);
+  }
+
+  .tl-meta-input.fps {
+    width: 28px;
+  }
+
+  .timeline-strip {
+    position: relative;
+    height: var(--tl-ruler-h);
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: visible;
+    --playhead-flag-w: 16px;
+    --playhead-side-overhang: max(
+      0px,
+      calc((var(--playhead-flag-w) - var(--frame-cell-w, 20px)) / 2)
+    );
+    clip-path: inset(-3px calc(-1 * var(--playhead-side-overhang)));
+    border-radius: 6px;
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
+    touch-action: none;
+    cursor: pointer;
+  }
+
+  .strip-ruler {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    overflow: hidden;
+    border-radius: 6px;
+    pointer-events: none;
+  }
+
+  .strip-ruler-content {
+    position: relative;
+    height: 100%;
+    width: max-content;
+    min-width: 100%;
+    will-change: transform;
+  }
+
+  .ruler-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--f) * var(--frame-cell-w));
+    width: var(--frame-cell-w);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-right: 1px solid color-mix(in srgb, var(--flipcel-text-muted, #999) 24%, transparent);
+    box-sizing: border-box;
+    font-size: 9px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--flipcel-text-muted, #9a9a9a);
+    white-space: nowrap;
+    user-select: none;
+  }
+
+  /* Tags restore full vertical ruler height */
+  .timeline-tags-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    overflow: hidden;
+    border-radius: 6px;
+    pointer-events: none;
+  }
+
+  .timeline-tags-content {
+    position: relative;
+    height: 100%;
+    width: max-content;
+    min-width: 100%;
+    will-change: transform;
+  }
+
+  .frame-tag {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    z-index: 1;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 62%, var(--block-face-bg, #333));
+    color: var(--flipcel-accent-contrast, #ffffff);
+    cursor: pointer;
+    user-select: none;
+    pointer-events: auto;
+  }
+
+  .frame-tag:hover {
+    filter: brightness(1.08);
+  }
+
+  .frame-tag.selected {
+    outline: 1.5px solid var(--flipcel-playhead, #f2c14e);
+    cursor: grab;
+  }
+
+  .frame-tag.selected:active {
+    cursor: grabbing;
+  }
+
+  .frame-tag-edge {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+
+  .frame-tag-edge.start { left: -2px; }
+  .frame-tag-edge.end { right: -2px; }
+
+  .frame-tag-name {
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Original full-size playhead flag on the ruler */
+  .strip-playhead {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    left: 0;
+    transform: translateX(-50%);
+    width: var(--playhead-flag-w, 16px);
+    border-radius: 6px;
+    background: var(--flipcel-playhead, #f2c14e);
+    z-index: 6;
+    cursor: grab;
+    touch-action: none;
+    pointer-events: auto;
+  }
+
+  .strip-playhead::after {
+    content: "";
+    position: absolute;
+    inset: -4px -8px;
+  }
+
+  .strip-playhead:active {
+    cursor: grabbing;
+  }
+
+  /* ---- Main Scroll Area (Layers Column + Cel Tracks) ---- */
+
   .layer-scroll-wrap {
     position: relative;
     display: flex;
@@ -155,662 +498,368 @@ export const timelinePanelStyles = css`
     display: flex;
     flex-direction: row;
     align-items: flex-start;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
   }
 
   .side-column {
     display: flex;
     flex-direction: column;
-    width: var(--layers-side-width, 168px);
+    width: var(--layers-side-width);
     flex: 0 0 auto;
-    padding: 4px 0;
+    min-width: 0;
   }
 
-  /* Shared shaded inset group enclosing all layer frame tracks. */
   .frames-group {
     flex: 1 1 auto;
     min-width: 0;
-    box-sizing: border-box;
-    padding: 4px;
-    border-radius: var(--flipcel-content-radius, 5px);
-    background: var(
-      --flipcel-panel-inset-bg,
-      color-mix(
-        in srgb,
-        var(--flipcel-panel-depth, #d4d4d4) 45%,
-        var(--block-face-bg, var(--flipcel-panel-surface, #ffffff))
-      )
-    );
+    display: flex;
+    flex-direction: column;
   }
 
   .frames-viewport {
-    width: 100%;
+    position: relative;
+    flex: 1 1 auto;
     min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
-    overscroll-behavior: none;
-    /* Native scrollbar is replaced by .frames-scrollbar in the panel footer. */
     scrollbar-width: none;
-    -ms-overflow-style: none;
   }
 
   .frames-viewport::-webkit-scrollbar {
     display: none;
   }
 
-  /* Positioning context for the playhead so it scrolls with the frames.
-     --playhead-f is updated imperatively on scrub/playback (no Lit rebuild). */
   .frames-content {
     position: relative;
     width: max-content;
     min-width: 100%;
-    --playhead-f: 0;
   }
 
   .strip-list {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    width: max-content;
-    min-width: 100%;
+    gap: 3px;
   }
 
   .strip-row {
+    height: var(--layers-row-size);
     display: flex;
-    align-items: center;
-    height: var(--layers-row-size, var(--layers-control-size));
-    width: max-content;
-    min-width: 100%;
-    flex: 0 0 auto;
+    align-items: stretch;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--block-face-bg, #2a2a2a) 45%, transparent);
+    transition: background 90ms ease;
   }
 
-  .strip-row.hidden .frame-cell,
-  .strip-row.hidden .audio-clip {
-    filter: saturate(0.25) brightness(0.72);
+  .strip-row.active {
+    background: color-mix(in srgb, var(--block-face-bg, #2a2a2a) 68%, transparent);
   }
 
-  .strip-row.hidden .span-pill,
-  .strip-row.hidden .span-dot {
-    opacity: 0.35;
+  .strip-row.hidden {
+    opacity: 0.45;
   }
 
-  /* Two stacked layers: frame squares underneath, span overlay on top. */
-  .frame-strip {
+  .strip-row.locked {
+    opacity: 0.72;
+  }
+
+  /* ---- O(keyframes) Solid Cel Track ---- */
+
+  .cel-track {
     position: relative;
+    width: calc(var(--n, 1) * var(--frame-cell-w));
     flex: 0 0 auto;
-  }
-
-  .frame-cells {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-  }
-
-  .frame-cell,
-  .ruler-cell {
-    width: var(--frame-cell-w, 15px);
-    flex: 0 0 var(--frame-cell-w, 15px);
-    box-sizing: border-box;
-  }
-
-  /* Flat cells: each frame is its own rounded rect separated by a tiny
-     gap. The margins keep the --frame-cell-w pitch so the ruler and span
-     overlay stay aligned. */
-  .frame-cell {
-    width: calc(var(--frame-cell-w, 15px) - 2px);
-    flex: 0 0 calc(var(--frame-cell-w, 15px) - 2px);
-    height: calc(var(--layers-row-size, var(--layers-control-size)) - 2px);
-    padding: 0;
-    margin: 0 1px;
-    border: none;
-    border-radius: 3px;
-    background: var(--flipcel-timeline-cell-bg, var(--block-depth-color, var(--flipcel-panel-depth)));
+    height: 100%;
+    border-radius: 6px;
+    background-color: color-mix(in srgb, var(--block-depth-color, var(--flipcel-panel-depth)) 82%, transparent);
+    box-shadow: inset -2px 0 0 color-mix(in srgb, var(--flipcel-playhead, #f2c14e) 48%, transparent);
+    overflow: hidden;
     cursor: pointer;
+    user-select: none;
     touch-action: none;
-    -webkit-tap-highlight-color: transparent;
   }
 
-  .frame-cell.in-selection {
-    cursor: grab;
+  .strip-row.active .cel-track {
+    background-color: var(--block-depth-color, var(--flipcel-panel-depth));
   }
 
-  .frame-cell:hover {
-    filter: brightness(0.92);
-  }
-
-  /* Span overlay: a dot per single-frame keyframe (hollow when blank),
-     a pill per held span. Positioned by --f (start frame) / --len
-     (frames). Clicks fall through to the cells underneath. */
-  .span-overlay {
+  /* Clear vertical end-of-animation boundary marker across all tracks */
+  .timeline-end-marker {
     position: absolute;
-    inset: 0;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--n, 1) * var(--frame-cell-w));
+    width: 2px;
+    background: color-mix(in srgb, var(--flipcel-text-muted, #aaa) 45%, transparent);
     pointer-events: none;
-    /* Above .frame-selection so keyframe markers stay readable on a range tint. */
-    z-index: 2;
+    z-index: 4;
   }
 
-  .span-pill {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    left: calc(var(--f) * var(--frame-cell-w, 15px) + 3px);
-    width: calc(var(--len) * var(--frame-cell-w, 15px) - 6px);
-    min-width: 2px;
-    height: 6px;
-    border-radius: 999px;
-    background: var(--block-border, #555555);
-    box-shadow: 0 0 0 1px var(--flipcel-panel-surface, #ffffff);
+  /* High-contrast CSS frame gridlines + subtle 4-frame beat banding */
+  .cel-track.tier-micro {
+    background-image:
+      repeating-linear-gradient(
+        to right,
+        transparent 0,
+        transparent calc(var(--frame-cell-w) - 1px),
+        color-mix(in srgb, var(--flipcel-text-primary, #ffffff) 22%, transparent) calc(var(--frame-cell-w) - 1px),
+        color-mix(in srgb, var(--flipcel-text-primary, #ffffff) 22%, transparent) var(--frame-cell-w)
+      ),
+      repeating-linear-gradient(
+        to right,
+        color-mix(in srgb, #ffffff 7%, transparent) 0,
+        color-mix(in srgb, #ffffff 7%, transparent) calc(4 * var(--frame-cell-w)),
+        transparent calc(4 * var(--frame-cell-w)),
+        transparent calc(8 * var(--frame-cell-w))
+      );
   }
 
-  .span-dot {
+  .cel-track.tier-medium {
+    background-image:
+      repeating-linear-gradient(
+        to right,
+        transparent 0,
+        transparent calc(var(--frame-cell-w) - 1px),
+        color-mix(in srgb, var(--flipcel-text-primary, #ffffff) 14%, transparent) calc(var(--frame-cell-w) - 1px),
+        color-mix(in srgb, var(--flipcel-text-primary, #ffffff) 14%, transparent) var(--frame-cell-w)
+      ),
+      repeating-linear-gradient(
+        to right,
+        color-mix(in srgb, #ffffff 7%, transparent) 0,
+        color-mix(in srgb, #ffffff 7%, transparent) calc(4 * var(--frame-cell-w)),
+        transparent calc(4 * var(--frame-cell-w)),
+        transparent calc(8 * var(--frame-cell-w))
+      );
+  }
+
+  /* Solid Rounded Cel Block (Logic Pro Piano Roll tactile bar style) */
+  .cel-block {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: calc(var(--f) * var(--frame-cell-w) + 1px);
+    width: max(2px, calc(var(--len) * var(--frame-cell-w) - 2px));
+    border-radius: 5px;
+    box-sizing: border-box;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow: visible;
+    transition: opacity 80ms ease, filter 80ms ease;
+  }
+
+  .cel-track.tier-macro .cel-block {
+    top: 4px;
+    bottom: 4px;
+    left: calc(var(--f) * var(--frame-cell-w));
+    width: max(1.5px, calc(var(--len) * var(--frame-cell-w) - 0.5px));
+    border-radius: 2px;
+  }
+
+  .cel-block--filled {
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 46%, var(--block-face-bg, #323232));
+    border: 1px solid color-mix(in srgb, var(--flipcel-accent, #5a74d8) 65%, transparent);
+  }
+
+  .strip-row.active .cel-block--filled {
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 62%, var(--block-face-bg, #323232));
+    border-color: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 82%, transparent);
+  }
+
+  .cel-block--blank {
+    background: color-mix(in srgb, var(--flipcel-text-muted, #9a9a9a) 18%, var(--block-face-bg, #2c2c2c));
+    border: 1px dashed color-mix(in srgb, var(--flipcel-text-primary, #e0e0e0) 52%, transparent);
+  }
+
+  .strip-row.active .cel-block--blank {
+    background: color-mix(in srgb, var(--flipcel-text-muted, #b0b0b0) 24%, var(--block-face-bg, #2e2e2e));
+    border-color: color-mix(in srgb, var(--flipcel-text-primary, #f0f0f0) 68%, transparent);
+  }
+
+  .cel-block--tween {
+    background: color-mix(in srgb, var(--flipcel-symbol-accent, #7a6cff) 52%, var(--block-face-bg, #323232));
+    border: 1px solid color-mix(in srgb, var(--flipcel-symbol-accent, #7a6cff) 78%, transparent);
+  }
+
+  .cel-block--tween-broken {
+    border-style: dashed;
+    border-color: var(--flipcel-negative, #d66868);
+  }
+
+  .cel-block.selected,
+  .strip-row.active .cel-block.selected {
+    border-color: var(--flipcel-playhead, #f2c14e);
+    outline: 2px solid var(--flipcel-playhead, #f2c14e);
+    outline-offset: -1px;
+    z-index: 3;
+  }
+
+  .cel-block.leaving {
+    opacity: 0.28;
+  }
+
+  .cel-block.resizing {
+    filter: brightness(1.14);
+    z-index: 3;
+  }
+
+  /* Keyframe dot centered precisely inside the cel's first frame column */
+  .cel-dot {
     position: absolute;
     top: 50%;
-    left: calc((var(--f) + 0.5) * var(--frame-cell-w, 15px));
+    left: calc(var(--frame-cell-w) / 2 - 1px);
     transform: translate(-50%, -50%);
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    box-sizing: border-box;
-    border: 1.5px solid var(--block-border, #555555);
-    box-shadow: 0 0 0 1px var(--flipcel-panel-surface, #ffffff);
-  }
-
-  /* Single-frame keyframe: filled dot instead of a crammed pill. */
-  .span-dot--filled {
-    background: var(--block-border, #555555);
-  }
-
-  .strip-row.active .span-pill {
-    background: var(--flipcel-accent, #4a6fb5);
-  }
-
-  .strip-row.active .span-dot {
-    border-color: var(--flipcel-accent, #4a6fb5);
-  }
-
-  .strip-row.active .span-dot--filled {
-    background: var(--flipcel-accent, #4a6fb5);
-  }
-
-  .strip-row.symbol-layer .span-pill,
-  .strip-row.symbol-layer .span-dot--filled {
-    background: var(--flipcel-symbol-accent, #6b5cff);
-  }
-
-  .strip-row.symbol-layer .span-dot {
-    border-color: var(--flipcel-symbol-accent, #6b5cff);
-  }
-
-  /* Classic tween: arrow toward the next pose. Unpaired tweens stay dashed. */
-  .span-pill.span-pill--tween {
-    height: 8px;
-    background: var(--flipcel-symbol-accent, #6b5cff);
-    clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%);
-  }
-
-  .span-pill.span-pill--tween-broken,
-  .span-dot.span-dot--tween-broken {
-    background: transparent;
-    border: 1.5px dashed var(--flipcel-symbol-accent, #6b5cff);
-    box-shadow: none;
-  }
-
-  .strip-row.active .span-pill.span-pill--tween {
-    background: var(--flipcel-symbol-accent, #6b5cff);
-  }
-
-  /* Drag-selected frame range: accent box over the strip, positioned with
-     the same --f / --len technique as .span-pill. Shifted live while the
-     block is being dragged to a new time. */
-  .frame-selection {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: calc(var(--f) * var(--frame-cell-w, 15px) + 1px);
-    width: calc(var(--len) * var(--frame-cell-w, 15px) - 2px);
-    border-radius: 4px;
-    z-index: 1;
-    background: color-mix(
-      in srgb,
-      var(--flipcel-timeline-selection-bg, var(--flipcel-accent, #4a6fb5)) 38%,
-      transparent
-    );
-    box-shadow: inset 0 0 0 2px var(--flipcel-accent, #4a6fb5);
-    /* Clicks pass through to cells; tapping inside the range reopens the popup. */
-    pointer-events: none;
-    transform-origin: center center;
-  }
-
-  /* Long-press armed: stronger overshoot than panel show. */
-  .frame-selection.hold-pop {
-    animation: frame-selection-hold-pop var(--flipcel-motion-overshoot-duration, 420ms)
-      cubic-bezier(0.18, 2.8, 0.32, 1) both;
-  }
-
-  @keyframes frame-selection-hold-pop {
-    0% {
-      transform: scale(0.55);
-      opacity: 0;
-    }
-    100% {
-      transform: scale(1);
-      opacity: 1;
-    }
-  }
-
-  .frame-selection.moving {
-    opacity: 0.75;
-  }
-
-  .frame-selection.duplicating {
-    background: color-mix(
-      in srgb,
-      var(--flipcel-timeline-selection-bg, var(--flipcel-accent, #4a6fb5)) 28%,
-      transparent
-    );
-    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 70%, transparent);
-    border: 1px dashed var(--flipcel-accent, #4a6fb5);
-  }
-
-  /* Quick actions for a selected frame range (duplicate / reverse / delete). */
-  .frame-actions-fixed {
-    position: fixed;
-    z-index: 2100;
-    transform: translate(-50%, -100%);
-    pointer-events: auto;
-    font-family: var(--flipcel-font, system-ui, sans-serif);
-    animation: frame-actions-pop-in 180ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
-  }
-
-  @keyframes frame-actions-pop-in {
-    0% { transform: translate(-50%, calc(-100% + 4px)) scale(0.85); opacity: 0; }
-    100% { transform: translate(-50%, -100%) scale(1); opacity: 1; }
-  }
-
-  .frame-actions-shell {
-    background: var(--flipcel-panel-depth, #bcbcbc);
-    border: var(--flipcel-block-border-width, 0px) solid var(--flipcel-panel-border, #555555);
-    border-radius: var(--flipcel-block-radius);
-    padding: 0;
-    box-shadow: var(--flipcel-shadow-panel, 0 0 10px rgba(5, 0, 0, 0.3));
-    overflow: hidden;
-  }
-
-  .frame-actions-face {
-    background: var(--flipcel-panel-surface, rgba(255, 253, 249, 0.94));
-    border-radius: calc(
-      var(--flipcel-block-radius) - var(--flipcel-block-border-width, 0px)
-    );
-    padding: 4px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px;
-    max-width: min(440px, calc(100vw - 16px));
-  }
-
-  .frame-action-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    min-height: 28px;
-    padding: 5px 8px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    touch-action: none;
-  }
-
-  .frame-action-btn.draggable {
-    cursor: grab;
-  }
-
-  .frame-action-btn:hover {
-    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
-  }
-
-  .frame-action-btn.negative {
-    color: var(--flipcel-negative, #af5b5b);
-  }
-
-  .frame-action-btn.negative:hover {
-    background: var(--flipcel-panel-active-negative, rgba(255, 122, 122, 0.58));
-  }
-
-  .frame-action-btn:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-
-  .frame-action-btn.active {
-    background: var(--flipcel-accent, #4a6fb5);
-    color: #fff;
-  }
-
-  .frame-action-btn.active:hover {
-    background: color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 88%, #000);
-    color: #fff;
-  }
-
-  .frame-action-drag-hint {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: -0.04em;
-    opacity: 0.55;
-  }
-
-  /* Compact icon-only button inside floating frame actions bar */
-  .frame-action-btn.icon-only {
-    min-width: 28px;
-    padding: 5px 6px;
-  }
-
-  .frame-action-btn svg {
-    display: block;
-  }
-
-  /* Shared vertical dropdown menu (Layer menu, Add Layer, Timeline options, Frame overflow) */
-  .tl-popover-menu {
-    position: fixed;
-    z-index: 2200;
-    pointer-events: auto;
-    font-family: var(--flipcel-font, system-ui, sans-serif);
-    font-size: 12px;
-    font-weight: 500;
-    min-width: 152px;
-    max-width: 220px;
-    animation: frame-actions-pop-in 150ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
-  }
-
-  .tl-popover-menu .frame-actions-face {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 1px;
-    padding: 4px;
-  }
-
-  .tl-menu-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    width: 100%;
-    min-height: 26px;
-    padding: 4px 8px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    text-align: left;
-    white-space: nowrap;
-    cursor: pointer;
-    box-sizing: border-box;
-    transition: background 80ms ease;
-  }
-
-  .tl-menu-item-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .tl-menu-item-left svg {
-    display: block;
     flex: 0 0 auto;
-    opacity: 0.8;
+    background: var(--flipcel-accent-contrast, #ffffff);
+    opacity: 0.9;
+    pointer-events: none;
   }
 
-  .tl-menu-item:hover:not(:disabled) {
-    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.25));
+  .cel-dot.blank {
+    background: transparent;
+    border: 1.5px solid var(--flipcel-text-primary, #e4e4e4);
+    opacity: 0.85;
+    box-sizing: border-box;
   }
 
-  .tl-menu-item:disabled {
-    opacity: 0.4;
-    cursor: default;
+  .cel-tween-line {
+    flex: 1 1 auto;
+    height: 1.5px;
+    margin: 0 6px 0 2px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.18));
+    border-radius: 1px;
   }
 
-  .tl-menu-item.negative {
-    color: var(--flipcel-negative, #af5b5b);
-  }
-
-  .tl-menu-item.negative:hover:not(:disabled) {
-    background: var(--flipcel-panel-active-negative, rgba(255, 122, 122, 0.48));
-  }
-
-  .tl-menu-check {
-    display: inline-flex;
-    align-items: center;
-    color: var(--flipcel-accent, #4a6fb5);
-  }
-
-  .tl-menu-divider {
-    height: 1px;
-    margin: 3px 6px;
-    background: color-mix(in srgb, var(--flipcel-text-primary, #888) 14%, transparent);
-  }
-
-  /* Overflow popover anchored directly above/below the frame-actions bar */
-  .frame-actions-overflow {
-    margin-bottom: 4px;
-    min-width: 164px;
-  }
-
-  .frame-actions-overflow .frame-actions-face {
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 1px;
-    padding: 4px;
-  }
-
-  /* Selection-attached grab ear (fixed ergonomic size, decoupled from cell width) */
-  .frame-selection-grab-ear {
+  /* Sleek touch-first trailing-edge trim grip (3px visual pill, expanded touch hit area) */
+  .cel-trim-handle {
     position: absolute;
-    top: -3px;
-    bottom: -3px;
-    right: -11px;
-    width: 14px;
+    top: 2px;
+    bottom: 2px;
+    right: 2px;
+    width: 5px;
     padding: 0;
     border: none;
-    border-radius: 0 5px 5px 0;
-    background: var(--flipcel-accent, #5a74d8);
-    color: var(--flipcel-accent-contrast, #ffffff);
+    border-radius: 2px;
+    background: transparent;
     cursor: ew-resize;
     pointer-events: auto;
     touch-action: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-    z-index: 7;
-    transition: transform 90ms ease, filter 90ms ease;
+    z-index: 4;
   }
 
-  .frame-selection-grab-ear::before {
+  .cel-trim-handle::before {
     content: "";
-    width: 2px;
-    height: 10px;
-    border-radius: 1px;
-    background: currentColor;
-    opacity: 0.9;
+    width: 2.5px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--flipcel-playhead, #f2c14e);
+    box-shadow: 0 0 3px rgba(0, 0, 0, 0.55);
+    transition: transform 90ms ease, background 90ms ease;
   }
 
-  .frame-selection-grab-ear:hover,
-  .frame-selection-grab-ear.active {
-    filter: brightness(1.12);
-    transform: scaleX(1.1);
+  .cel-trim-handle:hover::before,
+  .cel-trim-handle.active::before {
+    transform: scaleX(1.3);
+    background: #ffffff;
   }
 
+  /* Expanded invisible touch hit area without covering adjacent cels visually */
   @media (pointer: coarse) {
-    .frame-selection-grab-ear {
-      width: 22px;
-      right: -18px;
-      top: -4px;
-      bottom: -4px;
+    .cel-trim-handle::after {
+      content: "";
+      position: absolute;
+      top: -6px;
+      bottom: -6px;
+      left: -10px;
+      right: -8px;
     }
   }
 
-  .span-pill.resizing-hold,
-  .span-dot.resizing-hold {
-    filter: brightness(1.22);
-    box-shadow: 0 0 0 1px var(--flipcel-accent, #5a74d8);
+  /* Desktop-only hover-edge trim zone on unselected cels (bonus for mouse/pen) */
+  .cel-hover-trim {
+    display: none;
   }
 
-  /* Compact Hold stepper (− [Nf] +) inside Frame Actions popover */
-  .hold-stepper {
-    display: inline-flex;
-    align-items: center;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--flipcel-text-primary, #1a1a1a) 7%, transparent);
-    overflow: hidden;
-    height: 28px;
+  @media (hover: hover) and (pointer: fine) {
+    .cel-hover-trim {
+      display: block;
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      width: 6px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      cursor: ew-resize;
+      pointer-events: auto;
+      z-index: 3;
+    }
+
+    .cel-hover-trim:hover::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      right: 1px;
+      width: 2px;
+      border-radius: 1px;
+      background: var(--flipcel-playhead, #f2c14e);
+    }
   }
 
-  .hold-stepper-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 28px;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    font: inherit;
-    font-size: 13px;
-    font-weight: 700;
-    cursor: pointer;
-    transition: background 80ms ease;
+  /* Explicit blue EMF range band (only visible when Edit Multiple Frames is active) */
+  .emf-range-band {
+    position: absolute;
+    top: 1px;
+    bottom: 1px;
+    left: calc(var(--f) * var(--frame-cell-w));
+    width: max(3px, calc(var(--len) * var(--frame-cell-w)));
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 28%, transparent);
+    box-shadow: inset 0 0 0 1.5px var(--flipcel-accent, #6d89ff);
+    pointer-events: none;
+    z-index: 2;
   }
 
-  .hold-stepper-btn:hover:not(:disabled) {
-    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.25));
-  }
-
-  .hold-stepper-btn:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-
-  .hold-stepper-val {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 28px;
-    height: 28px;
-    padding: 0 3px;
-    font-size: 11px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    cursor: ew-resize;
-    touch-action: none;
-    user-select: none;
-  }
-
-  /* Zoom-adaptive overview density: drop inner cell grid clutter when zoomed way out */
-  .frames-content.compact-frames .frame-cell {
-    box-shadow: none;
-    border-color: transparent;
-  }
-
-  /* Edit Multiple Frames: keep the range tint unmistakably accented while on. */
-  .frame-selection.emf-on {
-    background: color-mix(
-      in srgb,
-      var(--flipcel-accent, #4a6fb5) 34%,
-      transparent
-    );
-    box-shadow:
-      inset 0 0 0 2px var(--flipcel-accent, #4a6fb5),
-      0 0 0 1px color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 70%, transparent);
-  }
-
-  /* Move preview: the departing artwork fades in place while a ghost of
-     the would-be frames travels with the selection box. */
-  .span-pill.moving-out,
-  .span-dot.moving-out {
-    opacity: 0.25;
-  }
-
-  .span-pill.reverse-hidden,
-  .span-dot.reverse-hidden {
-    opacity: 0;
-  }
-
-  /* Reverse preview: spin keyframe markers 180° around the selection center. */
-  .reverse-overlay {
+  /* Transient marquee box (visible ONLY while dragging on empty track space) */
+  .tl-marquee-box {
+    position: absolute;
+    pointer-events: none;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--flipcel-playhead, #f2c14e) 16%, transparent);
+    border: 1.5px dashed var(--flipcel-playhead, #f2c14e);
+    box-sizing: border-box;
     z-index: 6;
   }
 
-  .reverse-spin {
+  .cel-ghost-layer {
     position: absolute;
-    top: 50%;
-    left: calc(var(--pivot-f) * var(--frame-cell-w, 15px));
-    width: 0;
-    height: 0;
-    transform: rotate(0deg);
-    animation: timeline-reverse-spin 480ms
-      var(--flipcel-motion-bounce-easing, cubic-bezier(0.34, 1.25, 0.64, 1)) forwards;
+    inset: 0;
+    pointer-events: none;
+    z-index: 4;
   }
 
-  @keyframes timeline-reverse-spin {
-    to {
-      transform: rotate(180deg);
-    }
+  .cel-ghost {
+    opacity: 0.65;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   }
 
-  .reverse-spin .span-dot,
-  .reverse-spin .span-pill {
-    position: absolute;
-    top: 0;
-    left: calc((var(--center-f) + 0.5 - var(--pivot-f)) * var(--frame-cell-w, 15px));
-  }
-
-  .reverse-spin .span-dot {
-    transform: translate(-50%, -50%);
-  }
-
-  .reverse-spin .span-pill {
-    width: calc(var(--len) * var(--frame-cell-w, 15px) - 6px);
-    height: 6px;
-    transform: translate(-50%, -50%);
-  }
-
-  .frame-selection.reversing {
-    opacity: 0;
-  }
-
-  .ghost-overlay {
-    opacity: 0.6;
-  }
-
-  /* ---- Playhead: vertical line over the current frame ---- */
-
+  /* Playhead vertical needle across tracks */
   .playhead {
     position: absolute;
     top: 0;
     bottom: 0;
-    left: calc((var(--playhead-f, 0) + 0.5) * var(--frame-cell-w, 15px));
+    left: calc((var(--playhead-f, 0) + 0.5) * var(--frame-cell-w));
     width: 0;
-    z-index: 4;
+    z-index: 5;
     pointer-events: none;
   }
 
@@ -823,53 +872,70 @@ export const timelinePanelStyles = css`
     width: 2px;
     border-radius: 1px;
     background: var(--flipcel-playhead, #f2c14e);
-    opacity: 0.85;
+    opacity: 0.9;
   }
 
-  /* ---- Timeline strip: frame numbers + tags + playhead flag ----
-     Fixed strip above the frames column. Horizontal scrollbar lives in
-     the panel footer (see layers-panel footer styles). Tags share the
-     same dark scrubber bed as the frame numbers. */
-  /* Row holding the add/delete layer buttons (in the name-column slot)
-     and the timeline strip next to them, over the frames column. */
-  .timeline-row {
-    position: relative;
-    z-index: 2;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 4px;
-    flex: 0 0 auto;
-    min-width: 0;
-    overflow: visible;
+  /* Symbol goto markers */
+  .goto-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 4;
   }
 
-  .timeline-strip {
-    position: relative;
-    height: 19px;
-    flex: 1 1 auto;
-    min-width: 0;
-    margin: 0 4px;
-    overflow: visible;
-    /* Clip left/right so a scrolled-away playhead can't paint over the
-       layer buttons, but expand top/bottom so the flag can overhang. Also
-       let the sides out by the flag's overhang past a frame cell (0 in big
-       mode, where cell == flag; 2px in mini) so the flag at frame 0 / the
-       last frame isn't cut. */
-    --playhead-flag-w: 16px;
-    --playhead-side-overhang: max(
-      0px,
-      calc((var(--playhead-flag-w) - var(--frame-cell-w, 15px)) / 2)
-    );
-    clip-path: inset(-2px calc(-1 * var(--playhead-side-overhang)));
-    border-radius: 5px;
-    /* Dark track behind frame numbers / tags / scrubber. */
-    background: var(--block-depth-color, var(--flipcel-panel-depth));
-    touch-action: none;
+  .goto-marker {
+    position: absolute;
+    top: 1px;
+    left: calc((var(--f) + 0.5) * var(--frame-cell-w));
+    transform: translateX(-50%);
+    width: 0;
+    height: 0;
+    padding: 0;
+    border: none;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 6px solid var(--flipcel-symbol-accent, #7a6cff);
+    background: none;
+    pointer-events: auto;
     cursor: pointer;
   }
 
-  /* Custom slim horizontal scrollbar in panel footer (aligned like .timeline-strip). */
+  .goto-marker.on {
+    border-top-color: #ffffff;
+  }
+
+  /* Audio Track */
+  .audio-clip {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: calc(var(--f) * var(--frame-cell-w) + 1px);
+    width: max(4px, calc(var(--len) * var(--frame-cell-w) - 2px));
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--flipcel-accent, #5a74d8) 32%, var(--block-face-bg, #363636));
+    border: 1px solid color-mix(in srgb, var(--flipcel-accent, #5a74d8) 55%, transparent);
+    overflow: hidden;
+    pointer-events: auto;
+    cursor: grab;
+    z-index: 3;
+  }
+
+  .audio-clip:active { cursor: grabbing; }
+
+  .audio-clip svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .audio-clip path {
+    stroke: var(--flipcel-text-primary, #e2e2e2);
+    stroke-width: 1;
+    fill: none;
+    opacity: 0.72;
+  }
+
+  /* Custom slim horizontal pan scrollbar in panel footer */
   .view-range-bar {
     position: relative;
     flex: 1 1 auto;
@@ -916,299 +982,137 @@ export const timelinePanelStyles = css`
     cursor: grabbing;
   }
 
-  /* Tags paint above frame numbers (same strip; z-order, not a second row). */
-  .timeline-tags-layer {
-    position: absolute;
-    inset: 0;
-    z-index: 3;
-    overflow: hidden;
-    border-radius: 6px;
-    pointer-events: none;
-  }
+  /* ---- Shared Compact Dropdown Popover Menus ---- */
 
-  .timeline-tags-content {
-    position: relative;
-    height: 100%;
-    width: max-content;
-    min-width: 100%;
-    will-change: transform;
-  }
-
-  .frame-tag {
-    position: absolute;
-    top: 2px;
-    bottom: 2px;
-    z-index: 1;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 2px;
-    min-width: 0;
-    padding: 0 6px;
-    border-radius: 4px;
-    background: color-mix(
-      in srgb,
-      var(--flipcel-accent, #5a74d8) 55%,
-      var(--block-face-bg, #383838)
-    );
-    color: var(--flipcel-accent-contrast, #ffffff);
-    cursor: pointer;
-    overflow: visible;
-    user-select: none;
+  .tl-popover-menu {
+    position: fixed;
+    z-index: 2200;
     pointer-events: auto;
-  }
-
-  .frame-tag:hover {
-    filter: brightness(1.06);
-  }
-
-  .frame-tag.selected {
-    outline: 1px solid color-mix(in srgb, #fff 55%, transparent);
-    outline-offset: 0;
-  }
-
-  .frame-tag.resizing {
-    z-index: 5;
-    filter: brightness(1.1);
-  }
-
-  .frame-tag-edge {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 6px;
-    z-index: 2;
-    cursor: ew-resize;
-    touch-action: none;
-  }
-
-  .frame-tag-edge.start {
-    left: -2px;
-  }
-
-  .frame-tag-edge.end {
-    right: -2px;
-  }
-
-  .frame-tag-name {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-size: 10px;
+    font-family: var(--flipcel-font, system-ui, sans-serif);
+    font-size: 12px;
     font-weight: 500;
-    letter-spacing: var(--flipcel-letter-spacing, -0.011em);
-    line-height: 1;
-    white-space: nowrap;
+    min-width: 158px;
+    max-width: 240px;
+    animation: tl-menu-in 140ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
+  }
+
+  @keyframes tl-menu-in {
+    0% { transform: scale(0.92); opacity: 0; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+
+  .tl-menu-shell {
+    background: var(--flipcel-panel-depth, #222);
+    border: var(--flipcel-block-border-width, 1px) solid var(--flipcel-panel-border, #444);
+    border-radius: var(--flipcel-block-radius, 8px);
+    box-shadow: var(--flipcel-shadow-panel, 0 6px 20px rgba(0, 0, 0, 0.35));
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  .tag-actions-fixed {
-    position: fixed;
-    z-index: 2100;
-    transform: translate(-50%, -100%);
-    pointer-events: auto;
-    font-family: var(--flipcel-font, system-ui, sans-serif);
-    animation: frame-actions-pop-in 180ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
-  }
-
-  .tag-action-name {
-    flex: 1 1 auto;
-    min-width: 72px;
-    max-width: 140px;
-    height: 28px;
-    margin: 0;
-    padding: 0 8px;
-    border: none;
-    border-radius: 6px;
-    box-sizing: border-box;
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    background: color-mix(in srgb, var(--flipcel-text-primary, #1a1a1a) 8%, transparent);
-    outline: none;
-  }
-
-  .tag-action-name:focus {
-    background: color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 16%, transparent);
-  }
-
-  .symbol-frame-actions {
+  .tl-menu-face {
+    background: var(--flipcel-panel-surface, #2b2b2b);
+    padding: 4px;
     display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .tl-menu-face.row {
+    flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
     gap: 4px;
+    padding: 6px;
   }
 
-  .tag-action-mode,
-  .goto-frame input {
-    height: 28px;
-    margin: 0;
-    padding: 0 6px;
+  .tl-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    min-height: 26px;
+    padding: 4px 8px;
     border: none;
-    border-radius: 6px;
-    box-sizing: border-box;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--flipcel-text-primary, #f0f0f0);
     font: inherit;
     font-size: 12px;
-    font-weight: 600;
-    color: var(--flipcel-text-primary, #1a1a1a);
-    background: color-mix(in srgb, var(--flipcel-text-primary, #1a1a1a) 8%, transparent);
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: background 80ms ease;
   }
 
-  .goto-actions-fixed,
-  .tween-actions-fixed {
-    position: fixed;
-    z-index: 2100;
-    transform: translate(-50%, -100%);
-    pointer-events: auto;
-    font-family: var(--flipcel-font, system-ui, sans-serif);
-    animation: frame-actions-pop-in 180ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
-  }
-
-  .goto-actions-face {
-    display: flex;
-    flex-wrap: wrap;
+  .tl-menu-item-left {
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .tl-menu-item-left svg {
+    display: block;
+    flex: 0 0 auto;
+    opacity: 0.8;
+  }
+
+  .tl-menu-item:hover:not(:disabled) {
+    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
+  }
+
+  .tl-menu-item:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .tl-menu-item.active {
+    background: var(--flipcel-accent-muted, rgba(77, 115, 215, 0.28));
+    color: var(--flipcel-accent, #6d89ff);
+  }
+
+  .tl-menu-item.negative {
+    color: var(--flipcel-negative, #d66868);
+  }
+
+  .tl-menu-item.negative:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--flipcel-negative, #d66868) 25%, transparent);
+  }
+
+  .tl-menu-check {
+    display: inline-flex;
+    align-items: center;
+    color: var(--flipcel-accent, #6d89ff);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .tl-menu-divider {
+    height: 1px;
+    margin: 3px 6px;
+    background: color-mix(in srgb, var(--flipcel-text-primary, #888) 14%, transparent);
   }
 
   .goto-frame {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 11px;
     font-weight: 600;
+    color: var(--flipcel-text-primary, #f0f0f0);
   }
 
   .goto-frame input {
-    width: 64px;
-  }
-
-  .goto-overlay {
-    z-index: 3;
-  }
-
-  .goto-marker {
-    position: absolute;
-    top: 2px;
-    left: calc((var(--f) + 0.5) * var(--frame-cell-w, 15px));
-    transform: translateX(-50%);
-    width: 0;
-    height: 0;
-    padding: 0;
+    width: 56px;
+    height: 24px;
+    padding: 0 6px;
     border: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 6px solid var(--flipcel-accent, #6d5efc);
-    background: none;
-    pointer-events: auto;
-    cursor: pointer;
-  }
-
-  .goto-marker.on {
-    border-top-color: var(--flipcel-text-primary, #1a1a1a);
-  }
-
-  .strip-ruler {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    overflow: hidden;
-    pointer-events: none;
-  }
-
-  .strip-ruler-content {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    height: 100%;
-    width: max-content;
-    min-width: 100%;
-    will-change: transform;
-  }
-
-  .ruler-cell {
-    font-size: 9px;
-    line-height: 1;
-    text-align: center;
-    color: var(--flipcel-text-muted, #666);
-    text-shadow: 0 0 3px var(--block-face-bg, rgba(255, 255, 255, 0.7));
-    white-space: nowrap;
-    overflow: visible;
-    user-select: none;
-  }
-
-  .ruler-cell.current {
-    color: var(--flipcel-playhead, #f2c14e);
-    font-weight: 700;
-  }
-
-  /* Playhead flag on the ruler strip. */
-  .strip-playhead {
-    position: absolute;
-    top: -3px;
-    bottom: -3px;
-    left: 0;
-    transform: translateX(-50%);
-    width: var(--playhead-flag-w, 20px);
-    border-radius: 6px;
-    background: var(--flipcel-playhead, #f2c14e);
-    z-index: 6;
-    cursor: grab;
-    touch-action: none;
-  }
-
-  .strip-playhead::after {
-    content: "";
-    position: absolute;
-    inset: -4px -8px;
-  }
-
-  .strip-playhead:active {
-    cursor: grabbing;
-  }
-
-  /* Audio rows draw no frame cells: a fixed-width, clipped lane so a clip
-     that starts before frame 0 or runs past the end is cut off visually. */
-  .audio-strip {
-    width: calc(var(--n, 1) * var(--frame-cell-w, 15px));
-    height: calc(var(--layers-row-size, var(--layers-control-size)) - 2px);
-    overflow: hidden;
-  }
-
-  .audio-clip {
-    position: absolute;
-    top: 2px;
-    bottom: 2px;
-    left: calc(var(--f) * var(--frame-cell-w, 15px) + 2px);
-    width: calc(var(--len) * var(--frame-cell-w, 15px) - 4px);
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--flipcel-accent, #4a6fb5) 35%, var(--flipcel-panel-surface));
-    overflow: hidden;
-    pointer-events: auto;
-    cursor: grab;
-    z-index: 3;
-  }
-
-  .audio-clip:active {
-    cursor: grabbing;
-  }
-
-  .audio-clip svg {
-    display: block;
-    width: 100%;
-    height: 100%;
-  }
-
-  .audio-clip path {
-    stroke: var(--block-border, #555);
-    stroke-width: 1;
-    fill: none;
-  }
-
-  .strip-row.active .audio-clip path {
-    stroke: var(--flipcel-accent, #4a6fb5);
+    border-radius: 5px;
+    font: inherit;
+    color: var(--flipcel-text-primary, #f0f0f0);
+    background: var(--block-depth-color, var(--flipcel-panel-depth));
   }
 `;
