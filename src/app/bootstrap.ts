@@ -272,8 +272,8 @@ class App {
   private savedContextCameras = new Map<number, CameraState>();
   private duplicateDragSession:
     | {
-        lastWorldDelta: { x: number; y: number };
-      }
+      lastWorldDelta: { x: number; y: number };
+    }
     | null = null;
   /**
    * Safety net: duplicate drags start from the floating functions panel.
@@ -966,6 +966,8 @@ class App {
       onKeyframeHoldToggle: (layerId, frame) => this.onKeyframeHoldToggle(layerId, frame),
       onKeyframeHoldResize: (layerId, keyframeStart, newHoldUntil) =>
         this.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil),
+      onKeyframesHoldDelta: (targets, delta) =>
+        this.onKeyframesHoldDelta(targets, delta),
       onKeyframeTweenSet: (layerId, frame, tween) =>
         this.timelineSession.onKeyframeTweenSet(layerId, frame, tween),
       onTagAdd: (start, end) => this.timelineSession.onTagAdd(start, end),
@@ -1980,16 +1982,16 @@ class App {
     const state = layerStore.get();
     const nonStage = state.layers.filter((l) => l.kind !== "stage");
     if (nonStage.length <= 1) return;
-    
+
     // Delete from Paper.js
     if (!this.renderer.deleteLayer(layerId)) return;
-    
+
     // Update the store
     const remainingLayers = state.layers.filter((l) => l.id !== layerId);
     const newActiveId = state.activeLayerId === layerId
       ? remainingLayers[remainingLayers.length - 1].id
       : state.activeLayerId;
-    
+
     const soloLayerId =
       state.soloLayerId === layerId ? null : state.soloLayerId;
     layerStore.set({
@@ -2002,11 +2004,11 @@ class App {
     // Keep Paper.js aligned with the store. PaperRenderer.deleteLayer() picks
     // an arbitrary survivor when the active layer is deleted.
     this.renderer.setActiveLayer(newActiveId);
-    
+
     // Clear selection when deleting layers
     this.selectionController.clearSelection();
     this.directSelectController.clearSelection();
-    
+
     // Snapshot for undo/redo
     this.historyManager.snapshot();
   }
@@ -2515,8 +2517,8 @@ class App {
     const anchorId =
       selectedIds.length > 0
         ? selectedIds.reduce((best, cur) =>
-            state.layers.findIndex((l) => l.id === cur) > state.layers.findIndex((l) => l.id === best) ? cur : best,
-          )
+          state.layers.findIndex((l) => l.id === cur) > state.layers.findIndex((l) => l.id === best) ? cur : best,
+        )
         : state.activeLayerId;
     const anchorIndex = state.layers.findIndex((layer) => layer.id === anchorId);
     const insertAt = anchorIndex < 0 ? state.layers.length : anchorIndex + 1;
@@ -2938,47 +2940,47 @@ class App {
     void this.timelineSession.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil);
   }
 
+  private onKeyframesHoldDelta(
+    targets: ReadonlyArray<{ layerId: string; frame: number }>,
+    delta: number,
+  ) {
+    void this.timelineSession.onKeyframesHoldDelta(targets, delta);
+  }
+
   private onHoldStepShortcut(delta: 1 | -1) {
-    const sel = this.layersPanel.getFrameSelection();
+    const selectedCels = this.layersPanel.getSelectedCels();
+    if (selectedCels.length > 0) {
+      void this.timelineSession.onKeyframesHoldDelta(selectedCels, delta);
+      return;
+    }
     const t = timelineStore.get();
-    const layerId =
-      sel?.layerIds.length === 1
-        ? sel.layerIds[0]!
-        : this.timelineSession.timelineTargetLayerId();
+    const layerId = this.timelineSession.timelineTargetLayerId();
     if (!layerId) return;
     if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;
     const track = t.tracks.find((tr) => tr.id === layerId);
     if (!track) return;
-    const targetFrame = sel ? sel.end : t.currentFrame;
     const kf = track.keyframes.find(
-      (k) => !k.blank && k.frame <= targetFrame && Math.min(k.holdUntil, t.duration - 1) >= targetFrame,
+      (k) =>
+        !k.blank &&
+        k.frame <= t.currentFrame &&
+        Math.min(k.holdUntil, t.duration - 1) >= t.currentFrame,
     );
     if (!kf) return;
-    const spanEnd = Math.min(kf.holdUntil, t.duration - 1);
-    const nextEnd = Math.max(kf.frame, Math.min(9998, spanEnd + delta));
-    if (nextEnd === spanEnd) return;
-    void this.timelineSession.onKeyframeHoldResize(layerId, kf.frame, nextEnd);
-    if (sel && sel.layerIds.length === 1 && sel.layerIds[0] === layerId && sel.end === spanEnd) {
-      this.layersPanel.setFrameSelection(
-        {
-          layerIds: sel.layerIds,
-          start: sel.start,
-          end: nextEnd,
-        },
-        { openActions: false },
-      );
-    }
+    void this.timelineSession.onKeyframesHoldDelta(
+      [{ layerId, frame: kf.frame }],
+      delta,
+    );
   }
 
-  private onFrameNudgeShortcut(delta: 1 | -1) {
+  private async onFrameNudgeShortcut(delta: 1 | -1) {
     const sel = this.layersPanel.getFrameSelection();
     const t = timelineStore.get();
     const layerIds = sel?.layerIds.length
       ? sel.layerIds
       : (() => {
-          const active = this.timelineSession.timelineTargetLayerId();
-          return active ? [active] : [];
-        })();
+        const active = this.timelineSession.timelineTargetLayerId();
+        return active ? [active] : [];
+      })();
     if (layerIds.length === 0) return;
     const start = sel ? sel.start : t.currentFrame;
     const end = sel ? sel.end : t.currentFrame;
@@ -2987,7 +2989,7 @@ class App {
         ? Math.max(delta, -start)
         : Math.min(delta, Math.max(0, t.duration - 1 - end));
     if (clampedDelta === 0) return;
-    void this.timelineSession.onFramesMove(
+    await this.timelineSession.onFramesMove(
       layerIds,
       layerIds[0],
       start,

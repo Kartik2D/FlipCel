@@ -2288,6 +2288,132 @@ export class DocumentManager {
   }
 
   /**
+   * Adjust the hold length of one or more selected keyframes by `delta` frames
+   * (collision-only ripple push on extend; empty frames absorb growth; min length 1).
+   * Returns the updated `{ layerId, frame }[]` positions of the targets if any changed,
+   * or null if nothing changed.
+   */
+  resizeKeyframesHoldDelta(
+    targets: ReadonlyArray<{ layerId: string; frame: number }>,
+    delta: number,
+  ): Array<{ layerId: string; frame: number }> | null {
+    delta = Math.round(delta);
+    if (delta === 0 || targets.length === 0) return null;
+
+    // Group targets by layer and sort ascending by frame so earlier pushes
+    // carry forward cleanly to later selected keyframes on the same track.
+    const byLayer = new Map<string, number[]>();
+    for (const t of targets) {
+      const list = byLayer.get(t.layerId);
+      if (list) list.push(t.frame);
+      else byLayer.set(t.layerId, [t.frame]);
+    }
+
+    let anyChanged = false;
+    const updatedRefs: Array<{ layerId: string; frame: number }> = [];
+
+    for (const [layerId, frames] of byLayer.entries()) {
+      const track = this.requireKeyframeTrack(layerId);
+      if (!track) continue;
+      const sorted = Array.from(new Set(frames)).sort((a, b) => a - b);
+      // Track live Keyframe object references so earlier pushes update later targets automatically.
+      const targetKfs = sorted
+        .map((f) => track.keyframes.find((k) => k.frameIndex === f))
+        .filter((k): k is Keyframe => k !== undefined);
+
+      for (const kf of targetKfs) {
+        if (kf.contentId === EMPTY_CONTENT_ID) {
+          updatedRefs.push({ layerId, frame: kf.frameIndex });
+          continue;
+        }
+        const idx = track.keyframes.indexOf(kf);
+        if (idx < 0) continue;
+
+        const oldHoldUntil = kf.holdUntil;
+        const clampedEnd = Math.max(
+          kf.frameIndex,
+          Math.min(9998, oldHoldUntil + delta),
+        );
+        if (clampedEnd === oldHoldUntil) {
+          updatedRefs.push({ layerId, frame: kf.frameIndex });
+          continue;
+        }
+
+        const shifts = new Map<number, number>();
+        let effectiveEnd = clampedEnd;
+        if (clampedEnd > oldHoldUntil) {
+          let prevEnd = clampedEnd;
+          let overflow = 0;
+          for (let i = idx + 1; i < track.keyframes.length; i++) {
+            const later = track.keyframes[i]!;
+            if (later.frameIndex <= prevEnd) {
+              const push = prevEnd + 1 - later.frameIndex;
+              shifts.set(i, push);
+              prevEnd = later.holdUntil + push;
+              if (prevEnd > 9998) overflow = Math.max(overflow, prevEnd - 9998);
+            } else {
+              break;
+            }
+          }
+          if (overflow > 0) {
+            effectiveEnd = Math.max(kf.frameIndex, clampedEnd - overflow);
+            shifts.clear();
+            let pEnd = effectiveEnd;
+            for (let i = idx + 1; i < track.keyframes.length; i++) {
+              const later = track.keyframes[i]!;
+              if (later.frameIndex <= pEnd) {
+                const push = pEnd + 1 - later.frameIndex;
+                shifts.set(i, push);
+                pEnd = later.holdUntil + push;
+              } else {
+                break;
+              }
+            }
+          }
+        }
+
+        if (effectiveEnd !== oldHoldUntil) {
+          anyChanged = true;
+          const oldRanges: Array<{ start: number; end: number; push: number }> = [];
+          kf.holdUntil = effectiveEnd;
+          if (kf.holdUntil <= kf.frameIndex) delete kf.tween;
+
+          for (const [i, push] of shifts.entries()) {
+            const later = track.keyframes[i]!;
+            oldRanges.push({ start: later.frameIndex, end: later.holdUntil, push });
+            later.frameIndex += push;
+            later.holdUntil += push;
+          }
+
+          if (track.gotos?.length && oldRanges.length > 0) {
+            assignGotos(
+              track,
+              track.gotos.map((g) => {
+                const hit = oldRanges.find((r) => g.frame >= r.start && g.frame <= r.end);
+                return hit ? { ...g, frame: g.frame + hit.push } : g;
+              }),
+            );
+          }
+        }
+        updatedRefs.push({ layerId, frame: kf.frameIndex });
+      }
+
+      const maxTrackEnd = track.keyframes.reduce(
+        (max, k) => Math.max(max, k.holdUntil),
+        0,
+      );
+      if (maxTrackEnd >= this.duration) {
+        this.duration = Math.min(9999, maxTrackEnd + 1);
+      }
+    }
+
+    if (!anyChanged) return null;
+    this.reloadCurrentFrame();
+    this.publish();
+    return updatedRefs;
+  }
+
+  /**
    * Turn a classic tween on or off for the symbol keyframe covering `frame`.
    * Enabling a one-frame keyframe extends its hold up to the next drawing
    * so the tween has a span. Returns true when the track changed.

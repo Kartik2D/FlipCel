@@ -289,42 +289,65 @@ export function computeCelRenderItems(params: {
     movePreview,
   } = params;
 
-  const resize =
-    holdResize && holdResize.layerId === layerId ? holdResize : null;
   const isMovingThisLayer =
     movePreview !== null &&
     movePreview.kind === "move" &&
     movePreview.delta !== 0 &&
     movePreview.layerIds.includes(layerId);
 
-  const singleSelectedThisLayer =
-    !locked &&
-    selectedCels.length === 1 &&
-    selectedCels[0]!.layerId === layerId;
+  // Multi-cel collision-only live preview: mirrors DocumentManager.resizeKeyframesHoldDelta
+  // exactly so dragging any selected cel's trim handle previews all selected cels at once.
+  const previewStart = new Map<number, number>();
+  const previewEnd = new Map<number, number>();
+  const resizingSet = new Set<number>();
 
-  // Collision-only ripple preview: empty gaps absorb growth; only colliding
-  // subsequent keyframes get pushed forward by the overlap.
-  const rippleShiftByFrame = new Map<number, number>();
-  if (resize && resize.previewEnd > resize.origEnd) {
-    let prevEnd = resize.previewEnd;
-    for (const kf of keyframes) {
-      if (kf.frame <= resize.keyframeStart) continue;
-      if (kf.frame <= prevEnd) {
-        const push = prevEnd + 1 - kf.frame;
-        rippleShiftByFrame.set(kf.frame, push);
-        prevEnd = keyframeSpanEnd(kf, duration) + push;
-      } else {
-        break;
+  if (holdResize && holdResize.delta !== 0) {
+    const layerTargets = holdResize.targets
+      .filter((t) => t.layerId === layerId)
+      .map((t) => t.frame);
+    if (layerTargets.length > 0) {
+      const targetSet = new Set(layerTargets);
+      const sim = keyframes.map((kf) => ({
+        origFrame: kf.frame,
+        blank: kf.blank,
+        start: kf.frame,
+        end: keyframeSpanEnd(kf, duration),
+      }));
+
+      for (let i = 0; i < sim.length; i++) {
+        const cur = sim[i]!;
+        if (!targetSet.has(cur.origFrame) || cur.blank) continue;
+        resizingSet.add(cur.origFrame);
+        const oldEnd = cur.end;
+        const nextEnd = Math.max(cur.start, Math.min(9998, oldEnd + holdResize.delta));
+        cur.end = nextEnd;
+        if (nextEnd > oldEnd) {
+          let prevEnd = nextEnd;
+          for (let j = i + 1; j < sim.length; j++) {
+            const later = sim[j]!;
+            if (later.start <= prevEnd) {
+              const push = prevEnd + 1 - later.start;
+              later.start += push;
+              later.end += push;
+              prevEnd = later.end;
+            } else {
+              break;
+            }
+          }
+        }
+      }
+
+      for (const s of sim) {
+        previewStart.set(s.origFrame, s.start);
+        previewEnd.set(s.origFrame, s.end);
       }
     }
   }
 
   return keyframes.map((kf) => {
     const baseEnd = keyframeSpanEnd(kf, duration);
-    const isResizedKf = resize !== null && kf.frame === resize.keyframeStart;
-    const push = rippleShiftByFrame.get(kf.frame) ?? 0;
-    const start = kf.frame + push;
-    const end = isResizedKf ? resize.previewEnd : baseEnd + push;
+    const start = previewStart.get(kf.frame) ?? kf.frame;
+    const end = previewEnd.get(kf.frame) ?? baseEnd;
     const len = Math.max(1, end - start + 1);
     const leaving =
       isMovingThisLayer &&
@@ -335,10 +358,9 @@ export function computeCelRenderItems(params: {
       (c) => c.layerId === layerId && c.frame === kf.frame,
     );
     const pixelWidth = len * frameCellW;
-    // Internal trim handle only appears inside a single selected non-blank cel
-    // that is wide enough (>= 22px) so it never overhangs or crowds narrow cels.
+    // Internal trim handle appears on any selected non-blank cel >= 22px wide.
     const showTrimHandle =
-      singleSelectedThisLayer &&
+      !locked &&
       selected &&
       !kf.blank &&
       !isMovingThisLayer &&
@@ -352,7 +374,7 @@ export function computeCelRenderItems(params: {
       blank: kf.blank,
       tween: kf.tween,
       leaving,
-      resizing: isResizedKf,
+      resizing: resizingSet.has(kf.frame),
       selected,
       showTrimHandle,
     };

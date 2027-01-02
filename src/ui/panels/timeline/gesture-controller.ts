@@ -66,6 +66,7 @@ export type ActiveGesture =
       keyframeStart: number;
       origEnd: number;
       previewEnd: number;
+      targets: CelRef[];
       clientX: number;
       clientY: number;
       /** When scrubbing from the docked Hold stepper, use fixed px/frame. */
@@ -127,7 +128,7 @@ export interface GestureCallbacks {
   onMarqueeCommit(rect: MarqueeRect, additive: boolean): void;
   onMoveStart(kind: "move" | "duplicate", layerIds: string[], start: number, end: number): void;
   onMoveCommit(kind: "move" | "duplicate", layerIds: string[], start: number, end: number, delta: number): void;
-  onHoldResizeCommit(layerId: string, keyframeStart: number, origEnd: number, nextEnd: number): void;
+  onHoldResizeCommit(targets: CelRef[], delta: number): void;
   onTagResizeCommit(tagId: string, start: number, end: number): void;
   onAudioCommit(layerId: string, startFrame: number): void;
   onMinimapFractions(startFrac: number, endFrac: number): void;
@@ -177,6 +178,8 @@ export class TimelineGestureController {
       keyframeStart: this.gesture.keyframeStart,
       origEnd: this.gesture.origEnd,
       previewEnd: this.gesture.previewEnd,
+      delta: this.gesture.previewEnd - this.gesture.origEnd,
+      targets: this.gesture.targets,
     };
   }
 
@@ -281,6 +284,7 @@ export class TimelineGestureController {
     layerId: string,
     keyframeStart: number,
     origEnd: number,
+    targets: CelRef[],
     e: PointerEvent,
     scrubFromStepper = false,
   ) {
@@ -293,6 +297,7 @@ export class TimelineGestureController {
       keyframeStart,
       origEnd,
       previewEnd: origEnd,
+      targets: targets.length > 0 ? [...targets] : [{ layerId, frame: keyframeStart }],
       clientX: e.clientX,
       clientY: e.clientY,
       scrubStartX: scrubFromStepper ? e.clientX : undefined,
@@ -696,8 +701,9 @@ export class TimelineGestureController {
         g.delta,
       );
     } else if (g.kind === "resize-hold") {
-      if (g.previewEnd !== g.origEnd) {
-        this.cb.onHoldResizeCommit(g.layerId, g.keyframeStart, g.origEnd, g.previewEnd);
+      const delta = g.previewEnd - g.origEnd;
+      if (delta !== 0) {
+        this.cb.onHoldResizeCommit(g.targets, delta);
       }
     } else if (g.kind === "resize-tag") {
       if (g.start !== g.origStart || g.end !== g.origEnd) {

@@ -46,7 +46,6 @@ import {
   MIN_FRAME_CELL_W,
   pruneMissingCels,
   selectionBoundsFromCels,
-  shiftSelectedCels,
   toggleCelSelection,
 } from "./timeline/model";
 import { TimelinePopoverController } from "./timeline/popover-controller";
@@ -59,7 +58,6 @@ import type {
   CelRef,
   FrameSelectionInput,
   LayersFrameSelection,
-  ResizableSpan,
   TimelineSpanKeyframe,
 } from "./timeline/types";
 
@@ -195,27 +193,12 @@ export class FlipCelLayersPanel extends FloatingPanel {
       if (delta === 0) return;
       if (kind === "duplicate") {
         this.emit("frames-duplicate-drag-end", { layerIds, start, end, delta });
-        this.selectedCels = shiftSelectedCels(
-          this.selectedCels,
-          delta,
-          this.timeline.value.duration,
-        );
         return;
       }
       this.emit("frames-move", { layerIds, start, end, delta });
-      this.selectedCels = shiftSelectedCels(
-        this.selectedCels,
-        delta,
-        this.timeline.value.duration,
-      );
-      this.syncEmfToSelection();
     },
-    onHoldResizeCommit: (layerId, keyframeStart, _origEnd, nextEnd) => {
-      this.emit("keyframe-hold-resize", {
-        layerId,
-        keyframeStart,
-        newHoldUntil: nextEnd,
-      });
+    onHoldResizeCommit: (targets, delta) => {
+      this.emit("keyframes-hold-delta", { targets, delta });
     },
     onTagResizeCommit: (tagId, start, end) => {
       this.emit("tag-resize", { id: tagId, start, end });
@@ -246,6 +229,15 @@ export class FlipCelLayersPanel extends FloatingPanel {
       (id) => this.isLayerLocked(id),
       this.timeline.value.duration,
     );
+    if (this.selectedCels.length > 0) this.selectedTagId = null;
+  }
+
+  getSelectedCels(): CelRef[] {
+    return [...this.selectedCels];
+  }
+
+  setSelectedCels(cels: readonly CelRef[]) {
+    this.selectedCels = cels.map((c) => ({ layerId: c.layerId, frame: c.frame }));
     if (this.selectedCels.length > 0) this.selectedTagId = null;
   }
 
@@ -768,13 +760,11 @@ export class FlipCelLayersPanel extends FloatingPanel {
     if (range) this.emit("tag-add", range);
   }
 
-  private stepHold(span: ResizableSpan, delta: number) {
-    const nextEnd = Math.max(span.kf.frame, Math.min(9998, span.spanEnd + delta));
-    if (nextEnd === span.spanEnd) return;
-    this.emit("keyframe-hold-resize", {
-      layerId: span.layerId,
-      keyframeStart: span.kf.frame,
-      newHoldUntil: nextEnd,
+  private stepSelectedHold(delta: number) {
+    if (this.selectedCels.length === 0 || delta === 0) return;
+    this.emit("keyframes-hold-delta", {
+      targets: [...this.selectedCels],
+      delta,
     });
   }
 
@@ -1206,6 +1196,19 @@ export class FlipCelLayersPanel extends FloatingPanel {
       (id) => this.isLayerLocked(id),
       t.duration,
     );
+    const resizableSelectedLens = this.selectedCels.flatMap((ref) => {
+      if (this.isLayerLocked(ref.layerId)) return [];
+      const kf = keyframesByLayer.get(ref.layerId)?.find((k) => k.frame === ref.frame);
+      if (!kf || kf.blank) return [];
+      return [Math.max(1, Math.min(kf.holdUntil, t.duration - 1) - kf.frame + 1)];
+    });
+    const holdStepperLabel =
+      resizableSelectedLens.length === 0
+        ? null
+        : resizableSelectedLens.every((n) => n === resizableSelectedLens[0])
+          ? `${resizableSelectedLens[0]}f`
+          : "±f";
+    const canShortenHold = resizableSelectedLens.some((n) => n > 1);
     const isSymbolSel =
       selectionBounds !== null &&
       this.layerKindOf(selectionBounds.anchorLayerId) === "symbol";
@@ -1250,11 +1253,22 @@ export class FlipCelLayersPanel extends FloatingPanel {
         const pt = this.popovers.anchorBelow(trigger, 184, 140);
         this.popovers.toggle({ kind: "timeline-options", ...pt }, (m) => m.kind === "timeline-options");
       },
-      onHoldStep: (span, delta) => this.stepHold(span, delta),
-      onHoldScrubDown: (span, e) => {
+      onHoldStep: (delta) => this.stepSelectedHold(delta),
+      onHoldScrubDown: (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.gestures.startHoldResize(span.layerId, span.kf.frame, span.spanEnd, e, true);
+        const first = this.selectedCels[0];
+        if (!first) return;
+        const kf = keyframesByLayer.get(first.layerId)?.find((k) => k.frame === first.frame);
+        const origEnd = kf ? Math.min(kf.holdUntil, t.duration - 1) : first.frame;
+        this.gestures.startHoldResize(
+          first.layerId,
+          first.frame,
+          origEnd,
+          this.selectedCels,
+          e,
+          true,
+        );
       },
       onDuplicate: () => {
         if (selectionBounds) this.emit("frames-duplicate", layerActionDetail(selectionBounds));
@@ -1425,7 +1439,9 @@ export class FlipCelLayersPanel extends FloatingPanel {
         if (e.button !== 0 && e.pointerType === "mouse") return;
         e.preventDefault();
         this.popovers.dismiss();
-        this.gestures.startHoldResize(layerId, keyframeStart, origEnd, e, false);
+        const ref: CelRef = { layerId, frame: keyframeStart };
+        const targets = hasCelRef(this.selectedCels, ref) ? this.selectedCels : [ref];
+        this.gestures.startHoldResize(layerId, keyframeStart, origEnd, targets, e, false);
       },
       onGotoMarkerClick: (layerId, frame, e) => {
         const pt = this.popovers.anchorBelow(e.currentTarget as HTMLElement, 210, 64);
@@ -1456,6 +1472,8 @@ export class FlipCelLayersPanel extends FloatingPanel {
                 activeMenu: this.popovers.active,
                 selection: selectionBounds,
                 resizableSpan,
+                holdStepperLabel,
+                canShortenHold,
                 isSymbolSelection: isSymbolSel,
                 coveringTween: isSymbolSel && selectionBounds
                   ? this.coveringTween(selectionBounds.anchorLayerId, selectionBounds.start)

@@ -67,13 +67,42 @@ const rippled = computeCelRenderItems({
   frameCellW: 20,
   locked: false,
   selectedCels: [{ layerId: "L1", frame: 0 }],
-  holdResize: { layerId: "L1", keyframeStart: 0, origEnd: 2, previewEnd: 4 },
+  holdResize: {
+    layerId: "L1",
+    keyframeStart: 0,
+    origEnd: 2,
+    previewEnd: 4,
+    delta: 2,
+    targets: [{ layerId: "L1", frame: 0 }],
+  },
   movePreview: null,
 });
 assert(rippled[0]!.len === 5 && rippled[0]!.resizing, "first cel extends to len 5 (0..4)");
 assert(rippled[1]!.start === 5, "touching cel [3..3] pushed to frame 5");
 assert(rippled[2]!.start === 6, "blank cel [5..5] pushed by +1 (empty frame 4 absorbed 1 frame of growth!)");
 assert(rippled[3]!.start === 7 && rippled[3]!.end === 10, "fourth cel [6..9] pushed by +1 to 7..10");
+
+// Multi-cel simultaneous resize: [0..2] and [3..3] both grow by +1
+const multiResize = computeCelRenderItems({
+  layerId: "L1",
+  keyframes: sampleKfs,
+  duration: 20,
+  frameCellW: 20,
+  locked: false,
+  selectedCels: [{ layerId: "L1", frame: 0 }, { layerId: "L1", frame: 3 }],
+  holdResize: {
+    layerId: "L1",
+    keyframeStart: 0,
+    origEnd: 2,
+    previewEnd: 3,
+    delta: 1,
+    targets: [{ layerId: "L1", frame: 0 }, { layerId: "L1", frame: 3 }],
+  },
+  movePreview: null,
+});
+assert(multiResize[0]!.start === 0 && multiResize[0]!.end === 3, "multi-resize: first cel grows 0..3");
+assert(multiResize[1]!.start === 4 && multiResize[1]!.end === 5, "multi-resize: second cel shifts to 4 and grows 4..5");
+assert(multiResize[2]!.start === 6, "multi-resize: touching blank at 5 pushed to 6");
 
 // Extending into an empty gap without colliding does NOT push later cels
 const gapAbsorb = computeCelRenderItems({
@@ -83,7 +112,14 @@ const gapAbsorb = computeCelRenderItems({
   frameCellW: 20,
   locked: false,
   selectedCels: [{ layerId: "L1", frame: 3 }],
-  holdResize: { layerId: "L1", keyframeStart: 3, origEnd: 3, previewEnd: 4 },
+  holdResize: {
+    layerId: "L1",
+    keyframeStart: 3,
+    origEnd: 3,
+    previewEnd: 4,
+    delta: 1,
+    targets: [{ layerId: "L1", frame: 3 }],
+  },
   movePreview: null,
 });
 assert(gapAbsorb[1]!.len === 2, "cel [3..3] extends into empty frame 4");
@@ -97,7 +133,14 @@ const shrunk = computeCelRenderItems({
   frameCellW: 20,
   locked: false,
   selectedCels: [{ layerId: "L1", frame: 0 }],
-  holdResize: { layerId: "L1", keyframeStart: 0, origEnd: 2, previewEnd: 0 },
+  holdResize: {
+    layerId: "L1",
+    keyframeStart: 0,
+    origEnd: 2,
+    previewEnd: 0,
+    delta: -2,
+    targets: [{ layerId: "L1", frame: 0 }],
+  },
   movePreview: null,
 });
 assert(shrunk[0]!.len === 1, "first cel shrinks to 1 frame");

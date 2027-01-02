@@ -17,8 +17,8 @@ export interface ContextToolbarCallbacks {
   onEmfToggle(): void;
   onTimelineMenuOpen(trigger: HTMLElement): void;
   // Selection mode
-  onHoldStep(span: ResizableSpan, delta: number): void;
-  onHoldScrubDown(span: ResizableSpan, e: PointerEvent): void;
+  onHoldStep(delta: number): void;
+  onHoldScrubDown(e: PointerEvent): void;
   onDuplicate(): void;
   onReverse(): void;
   onAutoMorph(anchor: HTMLElement): void;
@@ -54,6 +54,8 @@ export function renderContextToolbar(params: {
   activeMenu: ActiveMenu | null;
   selection: LayersFrameSelection | null;
   resizableSpan: ResizableSpan | null;
+  holdStepperLabel: string | null;
+  canShortenHold: boolean;
   isSymbolSelection: boolean;
   coveringTween?: TimelineSpanKeyframe["tween"];
   gotoMarkerLabel?: string;
@@ -66,6 +68,8 @@ export function renderContextToolbar(params: {
     activeMenu,
     selection,
     resizableSpan,
+    holdStepperLabel,
+    canShortenHold,
     isSymbolSelection,
     coveringTween,
     gotoMarkerLabel,
@@ -80,6 +84,8 @@ export function renderContextToolbar(params: {
       ? renderSelectionContextStrip({
           selection,
           resizableSpan,
+          holdStepperLabel,
+          canShortenHold,
           isSymbolSelection,
           coveringTween,
           gotoMarkerLabel,
@@ -174,6 +180,8 @@ function renderDefaultTimelineStrip(
 function renderSelectionContextStrip(params: {
   selection: LayersFrameSelection;
   resizableSpan: ResizableSpan | null;
+  holdStepperLabel: string | null;
+  canShortenHold: boolean;
   isSymbolSelection: boolean;
   coveringTween?: TimelineSpanKeyframe["tween"];
   gotoMarkerLabel?: string;
@@ -183,6 +191,8 @@ function renderSelectionContextStrip(params: {
   const {
     selection,
     resizableSpan,
+    holdStepperLabel,
+    canShortenHold,
     isSymbolSelection,
     coveringTween,
     gotoMarkerLabel,
@@ -191,32 +201,31 @@ function renderSelectionContextStrip(params: {
   } = params;
 
   const len = selection.end - selection.start + 1;
-  const holdLen = resizableSpan ? resizableSpan.spanEnd - resizableSpan.kf.frame + 1 : 0;
 
   return html`
     <div class="tl-strip-group">
-      ${resizableSpan
+      ${holdStepperLabel !== null
         ? html`
             <div
               class="hold-stepper"
-              title="Hold length (drag number to scrub, or press [ / ])"
+              title="Hold length for selected frames (drag to scrub, or press [ / ])"
             >
               <button
                 type="button"
                 class="hold-stepper-btn"
                 aria-label="Shorten hold by 1 frame"
-                ?disabled=${holdLen <= 1}
-                @click=${() => cb.onHoldStep(resizableSpan, -1)}
+                ?disabled=${!canShortenHold}
+                @click=${() => cb.onHoldStep(-1)}
               >−</button>
               <span
                 class="hold-stepper-val"
-                @pointerdown=${(e: PointerEvent) => cb.onHoldScrubDown(resizableSpan, e)}
-              >${holdLen}f</span>
+                @pointerdown=${(e: PointerEvent) => cb.onHoldScrubDown(e)}
+              >${holdStepperLabel}</span>
               <button
                 type="button"
                 class="hold-stepper-btn"
                 aria-label="Extend hold by 1 frame"
-                @click=${() => cb.onHoldStep(resizableSpan, 1)}
+                @click=${() => cb.onHoldStep(1)}
               >+</button>
             </div>
           `

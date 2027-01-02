@@ -152,6 +152,10 @@ export type PanelBridgeDeps = {
     keyframeStart: number,
     newHoldUntil: number,
   ) => void;
+  onKeyframesHoldDelta: (
+    targets: ReadonlyArray<{ layerId: string; frame: number }>,
+    delta: number,
+  ) => void;
   onKeyframeTweenSet: (layerId: string, frame: number, tween: KeyframeTween | null) => void;
   onTagAdd: (start: number, end: number) => void;
   onTagRename: (id: string, name: string) => void;
@@ -423,6 +427,15 @@ export function bindPanelEvents(deps: PanelBridgeDeps): void {
       e as CustomEvent<{ layerId: string; keyframeStart: number; newHoldUntil: number }>
     ).detail;
     deps.onKeyframeHoldResize(layerId, keyframeStart, newHoldUntil);
+  });
+  layersPanel.addEventListener("keyframes-hold-delta", (e: Event) => {
+    const { targets, delta } = (
+      e as CustomEvent<{
+        targets: ReadonlyArray<{ layerId: string; frame: number }>;
+        delta: number;
+      }>
+    ).detail;
+    deps.onKeyframesHoldDelta(targets, delta);
   });
   layersPanel.addEventListener("keyframe-tween-set", (e: Event) => {
     const { layerId, frame, tween } = (

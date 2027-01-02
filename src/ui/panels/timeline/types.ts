@@ -54,6 +54,9 @@ export type HoldResizePreview = {
   keyframeStart: number;
   origEnd: number;
   previewEnd: number;
+  delta: number;
+  /** All cels being resized simultaneously (single or multi-selection). */
+  targets: CelRef[];
 };
 
 export type MovePreview = {

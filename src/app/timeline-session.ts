@@ -395,6 +395,25 @@ export class TimelineSession {
     }
   }
 
+  async onKeyframesHoldDelta(
+    targets: ReadonlyArray<{ layerId: string; frame: number }>,
+    delta: number,
+  ): Promise<void> {
+    const { documentManager, historyManager, layersPanel, requestRedraw } = this.deps;
+    const lockedIds = new Set(
+      layerStore.get().layers.filter((l) => l.locked).map((l) => l.id),
+    );
+    const unlocked = targets.filter((t) => !lockedIds.has(t.layerId));
+    if (unlocked.length === 0 || delta === 0) return;
+    await this.commitLiveEdits();
+    const updated = documentManager.resizeKeyframesHoldDelta(unlocked, delta);
+    if (updated) {
+      layersPanel.setSelectedCels(updated);
+      historyManager.snapshot("Resize hold");
+      requestRedraw();
+    }
+  }
+
   onKeyframeTweenSet(layerId: string, frame: number, tween: KeyframeTween | null): void {
     const { documentManager, historyManager, requestRedraw } = this.deps;
     if (layerStore.get().layers.some((l) => l.id === layerId && l.locked)) return;
@@ -522,6 +541,7 @@ export class TimelineSession {
     const {
       documentManager,
       historyManager,
+      layersPanel,
       selectionController,
       directSelectController,
       requestRedraw,
@@ -542,6 +562,13 @@ export class TimelineSession {
       }
     }
     if (changed) {
+      const last = Math.max(0, documentManager.getDuration() - 1);
+      const destStart = Math.max(0, Math.min(last, start + delta));
+      const destEnd = Math.max(destStart, Math.min(last, end + delta));
+      layersPanel.setFrameSelection(
+        { layerIds: targets, start: destStart, end: destEnd },
+        { openActions: false },
+      );
       historyManager.snapshot();
       requestRedraw();
     }
